@@ -1,23 +1,32 @@
-# Keyring2api API
+# Keyring2api API (`v0.2.0`)
 
-Use base URL `http://127.0.0.1:8093/v1`, owner key `~/.keyrimation/owner.key`, and model `keyring2api` (or canonical `keyrimation`).
+Use base URL `http://127.0.0.1:8093/v1`, owner key `~/.keyrimation/owner.key`, and model `keyring2api` (or canonical `keyrimation`). Both HTTP listeners speak **HTTP/1.1 keep-alive** and return `X-Should-Retry: false` on errors and `202` pending results.
 
-## Owner endpoints
+## Owner Endpoints (`8093`)
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/v1/models` | Product aliases and canonical `keyrimation` model |
-| POST | `/v1/chat/completions` | OpenAI-compatible text chat completion (sync or buffered SSE) |
+| GET | `/v1/models` | Product aliases (`keyring2api`) and canonical `keyrimation` model |
+| GET | `/v1/health` | Authenticated process health and version |
+| GET | `/v1/capabilities` | Transport binding, limits, local MCP, browser session, and `keyring_jelly_policy` |
+| POST | `/v1/chat/completions` | OpenAI-compatible text chat completion (sync or buffered SSE, `X-Worker-Account`) |
 | POST | `/v1/responses` | OpenAI Responses API (sync, background, or streamed) |
 | GET | `/v1/responses/resp_<uuid>` | Retrieve stored response |
 | POST | `/v1/responses/resp_<uuid>/cancel` | Cancel background response |
 | POST | `/v1/jobs` | Durable queued job submission (`Idempotency-Key` required) |
-| GET | `/v1/jobs/<uuid>` | Poll job status (`?wait=0..25`) |
+| GET | `/v1/jobs/<uuid>?wait=0..25` | Long-poll job status and output |
 | POST | `/v1/jobs/<uuid>/cancel` | Cancel pending job |
 | GET | `/v1/jobs/<uuid>/runs` | Command audit log for `exec` jobs |
-| GET | `/v1/accounts` | Worker/device accounts and 5-hour dispatch counts |
-| GET | `/v1/readiness` | Live bridge readiness, Jelly policy, and verification timestamp |
-| GET | `/v1/device/status` | Live macOS/Android Keyring app readiness, Jelly gate and approval check |
+| GET | `/v1/accounts` | Worker/device/browser accounts and 5-hour dispatch counts |
+| POST | `/v1/accounts/<name>/pause\|resume` | Per-account hold control |
+| GET | `/v1/quota` | Aggregate 5-hour quota and hold state |
+| POST | `/v1/quota/keyrimation/pause\|resume` | Route-level hold control |
+| GET | `/v1/readiness` | Live bridge readiness, `keyring_jelly_policy`, and `reply_seen_at` |
+| GET | `/v1/device/status` | Live macOS, Android, Aside, or Chrome CDP readiness, Jelly gate and approval check |
 | GET | `/v1/device/observe` | Current visible UI texts, buttons, Jelly gate and approval prompt |
 | POST | `/v1/device/control` | Safe UI navigation action (`open_app`, `refresh`, `scroll_up`, `scroll_down`) |
 | POST | `/v1/workspace/<action>` | Local bounded workspace action for owner MCP |
+
+## Connector Endpoints (`8094`)
+
+- `POST /mcp` & `POST /work/{action}`: Long-polling `reserve(wait=0..25)`, `receive`, `report`, optional `skill_read`, and scoped `workspace_*`.

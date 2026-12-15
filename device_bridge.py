@@ -54,9 +54,13 @@ JELLY_MARKERS = JELLY_EMPTY_MARKERS + (
     "유료 젤리", "젤리를 사용", "젤리 사용", "젤리 차감", "젤리 소모", "젤리 소비",
     "Use Jelly", "Spend Jelly", "Paid Jelly",
 )
-JELLY_SPEND: Final = (r"젤리(?:를|가)?(?:[0-9]+개?)?(?:를|가)?(?:차감|소모|소비|사용)"
-                      r"|[0-9]+개?(?:의)?젤리(?:를|가)?(?:차감|소모|소비|사용)"
-                      r"|(?:use|spend|costs?|deduct)[0-9]+jell(?:y|ies)|[0-9]+jell(?:y|ies)willbe(?:used|deducted)")
+# Shared by Python and the macOS pre-click check. Match a spend or requirement,
+# not a balance such as "보유 젤리 3개".
+JELLY_SPEND: Final = (
+    r"(?:젤리(?:를|가)?(?:[0-9]+개?)?|[0-9]+개?(?:의)?젤리)(?:를|가)?(?:차감|소모|소비|사용|필요|소요)"
+    r"|(?:use|spend|costs?|deduct|requires?|needs?)[0-9]*jell(?:y|ies)"
+    r"|jell(?:y|ies)(?:(?:is|are)?(?:required|needed)|willbe(?:used|deducted))"
+)
 QUOTA_MARKERS = (
     "오늘 무료 한도", "무료 횟수", "한도 초과", "사용량 한도", "한도를 모두 사용",
     "Usage limit reached", "Daily limit reached", "Free quota reached",

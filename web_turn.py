@@ -41,7 +41,8 @@ _SURFACE = r"""() => {
   const noticeSelector = '[role="dialog"], dialog[open], [role="alert"], [role="alertdialog"], [aria-live="assertive"]';
   const notices = all(document, noticeSelector);
   const busy = all(document, '[aria-busy="true"], [data-testid*="stop"], button[aria-label*="Stop"], button[aria-label*="중지"]').length > 0;
-  const messages = all(document, '[data-message-author-role], [data-message-role]');
+  const messageSelector = '[data-message-author-role], [data-message-role]';
+  const messages = all(document, messageSelector);
   const turns = messages.map(el => [el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role'), el.innerText || el.textContent || '']);
   const value = () => field?.value ?? field?.innerText ?? '';
   const chat = new RegExp(%CHAT%, 'i');
@@ -57,8 +58,13 @@ _SURFACE = r"""() => {
   };
   const composer = !notices.length && isChat() && send.length === 1;
   const guards = [...notices.map(text), ...buttons.map(label)];
-  const inline = () => scope ? all(scope, '[role="status"], [data-testid*="quota"], [data-testid*="approval"], [data-testid*="jelly"]') : [];
-  guards.push(...inline().map(text));
+  // A cost warning can be mounted outside the form. Ignore past chat messages.
+  const warnings = all(document, '[role="status"], [data-testid*="quota" i], [data-testid*="approval" i], [data-testid*="jelly" i]');
+  for (const el of warnings) {
+    if (el.closest(messageSelector) || el.querySelector(messageSelector)) continue;
+    const warning = text(el);
+    if (scope?.contains(el) || /젤리|jell(?:y|ies)/i.test(warning)) guards.push(warning);
+  }
   const last = messages.at(-1);
   const status = last?.getAttribute('data-status');
   const failed = ['failed', 'cancelled', 'error', 'interrupted'].includes(status);

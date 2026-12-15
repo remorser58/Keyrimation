@@ -1,4 +1,4 @@
-# Keyrimation · Keyring2api (킬동화)
+# Keyrimation · Keyring2api (킬동화 · 킬쫀쿠)
 
 [English](../../README.md) · **한국어** | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 

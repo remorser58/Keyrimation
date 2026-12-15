@@ -2,6 +2,10 @@
 
 **English** | [한국어](docs/i18n/README.ko.md) | [日本語](docs/i18n/README.ja.md) | [简体中文](docs/i18n/README.zh-CN.md)
 
+<p align="center">
+  <a href="https://keyringapp.ai/"><img src="keyring.webp" alt="Keyring characters gathered around a phone" width="80%"></a>
+</p>
+
 **Keyrimation (킬동화)** connects [Keyring](https://keyringapp.ai/) to a local OpenAI-compatible API for Chat Completions and Responses, a Python CLI and an MCP server. Use [keyring2cli.py](docs/skills/keyring-cli/SKILL.md) to submit prompts, pipe text and attach files. Jelly spending is blocked by default. Requires Python 3.10+ on macOS or Linux.
 
 **킬동화(Keyrimation)**는 [키링(Keyring)](https://keyringapp.ai/)을 로컬 OpenAI 호환 API와 MCP 서버로 연결합니다. [keyring2cli.py](docs/skills/keyring-cli/SKILL.md)로 터미널에서 질문하거나 파일과 표준 입력을 함께 보낼 수 있습니다. 젤리 사용은 기본적으로 차단합니다. macOS와 Linux에서 Python 3.10 이상으로 실행하며 외부 Python 패키지가 필요 없습니다.

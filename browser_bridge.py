@@ -27,6 +27,7 @@ import time
 import urllib.parse
 import uuid
 
+import native_input
 import web_turn
 from device_bridge import classify_texts
 from ledger import DEFAULT_ACCOUNT, valid_account
@@ -583,6 +584,8 @@ class BrowserBridge:
         url = raw.get("url", self.url)
         if provider_url(url) != self.url:
             raise BrowserError("browser_page_changed")
+        if raw.get("failed"):
+            raise BrowserError("browser_page_changed")
         if "turns" in raw and (not isinstance(raw["turns"], list) or any(
                 not isinstance(turn, list) or len(turn) != 2 or not all(isinstance(v, str) for v in turn)
                 for turn in raw["turns"])):
@@ -608,7 +611,7 @@ class BrowserBridge:
             "transport": self.target.transport,
             "url": url,
             **({} if public else {"turns": raw.get("turns"), "guards": raw.get("guards", []),
-                                  "finished": raw.get("finished") is True}),
+                                  "finished": raw.get("finished") is True, "generating": raw.get("busy") is True}),
             "title": raw.get("title", ""),
             "has_composer": bool(raw.get("has_composer")),
             "approval_prompt": approval,
@@ -716,7 +719,7 @@ class BrowserBridge:
                 return "failed", None
             if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
                 return "failed", None
-            reply = web_turn.Reply(before, prompt)
+            reply = native_input.Reply(before, prompt)
             revision = json.dumps([before["url"], before["turns"], before["guards"]],
                                   ensure_ascii=False, separators=(",", ":"))
             identity = {"job_id": job_id, "fingerprint": fingerprint, "binding": self.binding_id()}
@@ -753,8 +756,10 @@ class BrowserBridge:
                     return "login_required", None
                 if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
                     return "uncertain", None
-                if snap["code"] == "action_approval_required":
+                if snap["code"] not in ("ready", "browser_provider_busy") or snap["url"] != before["url"]:
                     return "uncertain", None
+                if snap["code"] == "browser_provider_busy" and not snap.get("generating"):
+                    snap["has_composer"] = False
                 result = reply.observe(snap)
                 if result is not None:
                     outcome, output = result

@@ -17,7 +17,7 @@ SAMPLE_ANDROID_XML = b"""<?xml version='1.0' encoding='UTF-8' standalone='yes' ?
 <hierarchy rotation="0">
   <node index="0" text="" class="android.widget.FrameLayout" package="com.ilevit.pmf.pepper" bounds="[0,0][1080,2400]">
     <node index="0" text="\xec\x95\x88\xeb\x85\x95\xed\x95\x98\xec\x84\xb8\xec\x9a\x94" class="android.widget.TextView" package="com.ilevit.pmf.pepper" enabled="true" bounds="[40,200][900,300]" />
-    <node index="1" text="" class="android.widget.EditText" package="com.ilevit.pmf.pepper" enabled="true" bounds="[40,2100][880,2240]" />
+    <node index="1" resource-id="chat_input" text="" class="android.widget.EditText" package="com.ilevit.pmf.pepper" enabled="true" bounds="[40,2100][880,2240]" />
     <node index="2" text="Send" content-desc="Send" class="android.widget.Button" package="com.ilevit.pmf.pepper" clickable="true" enabled="true" bounds="[900,2100][1040,2240]" />
   </node>
 </hierarchy>
@@ -51,17 +51,39 @@ class DeviceBridgeTests(unittest.TestCase):
         self.assertEqual(classify_texts(["오늘 무료 한도를 모두 사용했어요."])[:2], ("quota_exhausted", False))
         self.assertEqual(classify_texts(["로그인이 필요합니다."])[:2], ("login_required", False))
 
+    def test_jelly_cost_labels_and_balances(self):
+        costs = ["Cost: 2 Jellies", "Cost：１ Jelly", "필요 젤리: 3개", "필요 젤리 3개"]
+        balances = ["Jelly balance: 20", "보유 젤리: 3개"]
+        for label in costs + balances:
+            with self.subTest(label=label):
+                expected = ("keyring_jelly_required", False) if label in costs else ("ready", True)
+                self.assertEqual(classify_texts([label])[:2], expected)
+                self.assertEqual(classify_texts([label], allow_jelly=True)[:2], ("ready", True))
+
+    @unittest.skipUnless(dbmod.osascript_path(), "JXA requires macOS")
+    def test_jxa_jelly_cost_labels_and_balances(self):
+        # Exercise the shared expression in JavaScriptCore without opening an app.
+        labels = ["Cost: 2 Jellies", "필요 젤리: 3개", "Jelly balance: 20", "보유 젤리: 3개"]
+        script = (
+            'const spend = new RegExp(' + json.dumps(dbmod.JELLY_SPEND) + ', "i");\n'
+            'const labels = ' + json.dumps(labels) + ';\n'
+            r'function run() { return JSON.stringify(labels.map(s => spend.test(s.replace(/\s/g, "")))); }'
+        )
+        result = subprocess.check_output([dbmod.osascript_path(), "-l", "JavaScript", "-e", script],
+                                         text=True, timeout=10)
+        self.assertEqual(json.loads(result), [True, True, False, False])
+
     def test_macos_jxa_passes_prompt_via_stdin_and_deduplicates_by_receipt(self):
         bridge = DeviceBridge(DeviceTarget(transport="macos", app_path=str(self.app)), self.home)
         seen_argv = []
         seen_stdin = []
-        responses = iter([
-            {"app_open": True, "has_composer": True, "texts": ["키링 준비"], "buttons": ["Send"], "window_title": "Keyring"},
-            {"ok": True},
-            {"app_open": True, "has_composer": True, "texts": ["키링 준비", "처리 완료!"], "buttons": ["Send"]},
-            {"app_open": True, "has_composer": True, "texts": ["키링 준비", "처리 완료!"], "buttons": ["Send"]},
-            {"app_open": True, "has_composer": True, "texts": ["키링 준비", "처리 완료!"], "buttons": ["Send"]},
-        ])
+        secret_prompt = "KEYRING_SECRET_PROMPT_STDIN"
+        initial = {"app_open": True, "has_composer": True, "texts": ["이전 대화"], "buttons": ["Send"],
+                   "turns": [], "window_title": "Keyring"}
+        pending = {**initial, "turns": [["user", secret_prompt]], "busy": True}
+        completed = {**initial, "texts": ["이전 대화", secret_prompt, "처리 완료!"],
+                     "turns": [["user", secret_prompt], ["assistant", "처리 완료!"]], "finished": True}
+        responses = iter([initial, {"ok": True}, pending, completed, completed, completed])
 
         def fake_run(cmd, input=b"", capture_output=True, timeout=15):
             seen_argv.append(cmd)
@@ -73,7 +95,6 @@ class DeviceBridgeTests(unittest.TestCase):
         with patch.object(dbmod, "osascript_path", return_value="/usr/bin/osascript"), \
                 patch.object(dbmod.subprocess, "run", side_effect=fake_run), \
                 patch.object(dbmod.time, "sleep"):
-            secret_prompt = "KEYRING_SECRET_PROMPT_STDIN"
             outcome, text = bridge.ask("job-1", secret_prompt, wait=10)
             self.assertEqual((outcome, text), ("completed", "처리 완료!"))
             self.assertEqual(seen_stdin, [secret_prompt])
@@ -103,11 +124,36 @@ class DeviceBridgeTests(unittest.TestCase):
                 bridge.control("confirm_payment")
             self.assertEqual(refused.exception.code, "device_action_forbidden")
 
+    def test_send_button_alone_never_authorizes_typing_in_a_form(self):
+        bridge = DeviceBridge(DeviceTarget(transport="droid", adb_serial="phone"), self.home)
+        for index, label in enumerate((b"feedback", b"", b"message", b"support_chat", b"feedback_message")):
+            with self.subTest(label=label):
+                screen = SAMPLE_ANDROID_XML.replace(b'chat_input', label).replace(
+                    b'class="android.widget.EditText"', b'class="android.widget.EditText" focused="true"')
+                writes = []
+
+                def adb(*args, **options):
+                    if args[0] == "get-state":
+                        return b"device"
+                    if args[:2] == ("shell", "settings"):
+                        return b"com.android.adbkeyboard/.AdbIME"
+                    if args[:2] == ("exec-out", "cat"):
+                        return screen
+                    if args[:2] in (("shell", "input"), ("shell", "-T")) or options.get("stdin_bytes"):
+                        writes.append(args)
+                    return b""
+
+                with patch.object(bridge, "_adb_cmd", side_effect=adb):
+                    outcome = bridge.ask(f"form-{index}", "개인 요청", wait=2)
+                self.assertEqual(writes, [])
+                self.assertEqual(outcome, ("failed", None))
+
     def test_droidpod_loopback_http_observe_and_send(self):
         key_file = self.home / "droidpod.key"
         key_file.write_text("droidpod-token-123456\n", encoding="utf-8")
         key_file.chmod(0o600)
         calls = []
+        submitted = []
 
         class DroidPodStub(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -124,9 +170,13 @@ class DeviceBridgeTests(unittest.TestCase):
                 calls.append(name)
                 if name == "screen_read":
                     out = {"app_open": True, "has_composer": True, "logged_in": True,
-                           "texts": ["안녕"] if "input_and_send" not in calls else ["안녕", "키링 응답 완료"],
-                           "buttons": ["Send"]}
+                           "texts": ["안녕"], "buttons": ["Send"], "messages": []}
+                    if submitted:
+                        out["texts"].extend([submitted[-1], "키링 응답 완료"])
+                        out["messages"] = [{"role": "user", "text": submitted[-1]},
+                                           {"role": "assistant", "text": "키링 응답 완료", "status": "completed"}]
                 else:
+                    submitted.append(body["params"]["arguments"]["text"])
                     out = {"ok": True}
                 resp = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": json.dumps(out)}], "isError": False
@@ -151,3 +201,43 @@ class DeviceBridgeTests(unittest.TestCase):
             outcome, output = bridge.ask("job-dp-1", "테스트 요청", wait=10)
         self.assertEqual((outcome, output), ("completed", "키링 응답 완료"))
         self.assertEqual(stat.S_IMODE(bridge.receipt_path.stat().st_mode), 0o600)
+        self.assertEqual(submitted, ["테스트 요청"])
+
+    def test_unmatched_or_unfinished_screen_is_uncertain_and_never_replayed(self):
+        initial = {"app_open": True, "has_composer": True, "texts": ["이전 대화"], "buttons": ["Send"]}
+        question = "서울 날씨"
+        user = {"role": "user", "text": question}
+        answer = {"role": "assistant", "text": "답변", "complete": True}
+        cases = [
+            {"texts": ["이전 대화", "네트워크 연결이 끊겼습니다"]},
+            {"assistant_texts": ["다른 대화"], "done": True},
+            {"messages": [answer]},
+            {"messages": [{**user, "text": "서울날씨"}, answer]},
+            {"messages": [user, {"role": "assistant", "text": "미완성"}]},
+            {"messages": [user, {**answer, "status": "failed"}]},
+            {"messages": [user, answer, user, answer]},
+            {"messages": [user, {**answer, "partial": True}]},
+            {"messages": [user, {"role": "assistant", "text": "서울 날씨", "status": "completed"}]},
+        ]
+        for number, change in enumerate(cases):
+            with self.subTest(change=change):
+                bridge = DeviceBridge(DeviceTarget(transport="droid", droidpod_url="https://phone.example/mcp",
+                                                   droidpod_key_file=str(self.home / "remote.key")), self.home)
+                delivered = []
+                def remote(name, args):
+                    if name == "input_and_send":
+                        delivered.append(args["text"])
+                        return {"ok": True}
+                    screen = dict(initial)
+                    if "messages" in change:
+                        screen["messages"] = []
+                    if delivered:
+                        screen.update(change)
+                    return bridge._tool_result({"jsonrpc": "2.0", "id": 1, "result": screen}, name)
+                ticks = iter(range(100))
+                with (patch.object(bridge, "_droidpod_call", side_effect=remote),
+                      patch.object(dbmod.time, "sleep"),
+                      patch.object(dbmod.time, "monotonic", side_effect=ticks)):
+                    for _ in range(2):
+                        self.assertEqual(bridge.ask(f"ambiguous-{number}", question, wait=40), ("uncertain", None))
+                self.assertEqual(delivered, [question])

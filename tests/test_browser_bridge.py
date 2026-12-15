@@ -65,7 +65,10 @@ if sys.argv[1:4] == ["mcp", "--profile", {UUID1!r}]:
                 if "promptText =>" in code:
                     state["sends"] = state.get("sends", 0) + 1
                     if state.get("reply_on_send"):
-                        state["texts"] = [*state.get("texts", []), state["reply_on_send"]]
+                        sent = json.JSONDecoder().raw_decode(code.rsplit('}}, {{"text":', 1)[-1].lstrip())[0]
+                        state["texts"] = [*state.get("texts", []), sent, state["reply_on_send"]]
+                        state["turns"] = [["user", sent], ["assistant", state["reply_on_send"]]]
+                        state["finished"] = True
                     STATE.write_text(json.dumps(state), encoding="utf-8")
                     LOG.write_text(LOG.read_text() + "SEND\\n" if LOG.exists() else "SEND\\n")
                     payload = {{"ok": True, "value": {{"ok": True, "method": "button"}}}}
@@ -131,11 +134,31 @@ class BrowserBridgeTests(FakeAsideMixin, unittest.TestCase):
             with self.assertRaises(BrowserError):
                 provider_url(bad)
 
+    def test_cost_labels_prevent_sends_but_balances_allow_them(self):
+        aside = self._make_fake_aside(self.bin_dir, self.state_file, self.log_file)
+        with mock.patch.object(bb, "aside_command", return_value=aside):
+            bridge = BrowserBridge(BrowserTarget(transport="aside", aside_profile=UUID1), self.home)
+            self.addCleanup(bridge.close)
+            for i, label in enumerate(("Cost: 2 Jellies", "필요 젤리: 3개", "Jelly balance: 20", "보유 젤리: 3개")):
+                with self.subTest(label=label):
+                    self.state_file.write_text(json.dumps({
+                        "app_open": True, "has_composer": True, "texts": [], "turns": [],
+                        "guards": [label], "buttons": ["Send"], "reply_on_send": "완료",
+                    }), encoding="utf-8")
+                    result = bridge.ask(f"label-{i}", "확인", wait=5)
+                    if i < 2:
+                        self.assertEqual(result, ("quota_exhausted", None))
+                        self.assertFalse(self.log_file.exists())
+                    else:
+                        self.assertEqual(result, ("completed", "완료"))
+                        self.assertEqual(len(self.log_file.read_text().splitlines()), i - 1)
+
     def test_aside_jelly_gate_approval_gate_and_single_send_receipt(self):
         self.state_file.write_text(json.dumps({
             "app_open": True, "has_composer": True, "busy": False,
             "url": "https://keyringapp.ai/", "title": "Keyring",
             "texts": ["안녕하세요"], "buttons": ["Send"],
+            "turns": [],
             "reply_on_send": "키링 웹 응답 완료",
         }), encoding="utf-8")
         aside_bin = self._make_fake_aside(self.bin_dir, self.state_file, self.log_file)
@@ -179,7 +202,7 @@ class BrowserBridgeTests(FakeAsideMixin, unittest.TestCase):
         probe.close()
 
         state = {"app_open": True, "has_composer": True, "busy": False,
-                 "texts": ["준비됨"], "buttons": ["Send"]}
+                 "texts": ["준비됨"], "buttons": ["Send"], "turns": []}
         ws_server = socket.socket()
         ws_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         ws_server.bind(("127.0.0.1", ws_port))
@@ -205,7 +228,10 @@ class BrowserBridgeTests(FakeAsideMixin, unittest.TestCase):
                         break
                     expr = req["params"]["expression"]
                     if "promptText =>" in expr:
-                        state["texts"] = [*state["texts"], "Keyring CDP 완료"]
+                        sent = json.JSONDecoder().raw_decode(expr.rsplit(')({"text":', 1)[-1].lstrip())[0]
+                        state["texts"] = [*state["texts"], sent, "Keyring CDP 완료"]
+                        state["turns"] = [["user", sent], ["assistant", "Keyring CDP 완료"]]
+                        state["finished"] = True
                         val = {"ok": True, "method": "button"}
                     else:
                         val = state

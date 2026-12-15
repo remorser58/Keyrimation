@@ -73,3 +73,15 @@ python3 -B -m unittest discover -s tests -v
 python3 -B config.py connector connector.example.com > connector.openapi.json
 python3 -B tools/build_release.py --output /tmp/keyrimation-dist
 ```
+
+## CLI (`keyring2cli.py`, 2cli)
+
+Agent-native CLI wrapper around the local `keyring2api` / `server.py` owner API with piped stdin, `-f <file>` context, interactive REPL (`/observe`, `/device`, `/control`), and semantic exit codes (`0` OK, `1` error, `2` usage, `3` auth, `4` `keyring_jelly_required`/quota, `5` `action_approval_required`) — see [SKILL.md](docs/skills/keyring-cli/SKILL.md).
+
+```sh
+python3 -B keyring2cli.py install-cli --json   # Install ~/.local/bin/keyring
+keyring status --json
+keyring observe --json
+keyring ask --json "Summarize recent activity"
+git diff | keyring ask -f README.md --json "Review this change"
+```

@@ -1,0 +1,117 @@
+"""Offline tests for Keyrimation CLI-Anything (keyring2cli.py)."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import client
+import keyring2cli
+
+JOB = "af438842-cddf-4baf-b1d0-56e3b514d8c0"
+
+
+class TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def run_cli(*args: str, stdin_text: str = "", tty: bool = False) -> tuple[int, str, str]:
+    in_s = TtyStringIO(stdin_text) if tty else io.StringIO(stdin_text)
+    out_s = io.StringIO()
+    err_s = io.StringIO()
+    code = keyring2cli.main(list(args), in_stream=in_s, out_stream=out_s, err_stream=err_s)
+    return code, out_s.getvalue(), err_s.getvalue()
+
+
+class Keyring2CliTests(unittest.TestCase):
+    def test_no_args_non_tty_prints_help(self) -> None:
+        code, out, err = run_cli()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("observe", out)
+        self.assertIn("install-cli", out)
+
+    def test_ask_stdin_file_and_device_commands(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def fake_invoke(name: str, args: dict) -> dict:
+            calls.append((name, dict(args)))
+            if name == "keyrimation_submit":
+                return {"id": JOB, "state": "queued"}
+            if name == "keyrimation_get":
+                return {"id": JOB, "state": "completed", "output": "키링 응답"}
+            return {"ok": True, "tool": name, "args": args}
+
+        with TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "note.txt"
+            doc.write_text("file body", encoding="utf-8")
+            with patch.object(keyring2cli.client, "invoke", side_effect=fake_invoke):
+                code, out, err = run_cli("ask", "--json", "-f", str(doc), "질문", stdin_text="pipe")
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(json.loads(out)["output"], "키링 응답")
+
+                for argv, expected_tool in (
+                    (("device-status", "--json"), "keyring_device_status"),
+                    (("observe", "--json"), "keyring_device_observe"),
+                    (("control", "refresh", "--json"), "keyring_device_control"),
+                ):
+                    code, out, _ = run_cli(*argv)
+                    self.assertEqual((code, json.loads(out)["tool"]), (0, expected_tool))
+
+        self.assertEqual([c[0] for c in calls[:2]], ["keyrimation_submit", "keyrimation_get"])
+
+    def test_semantic_exit_codes_including_jelly_and_approval_gates(self) -> None:
+        code, _, _ = run_cli("ask", "x" * (client.MAX_PROMPT + 1))
+        self.assertEqual(code, keyring2cli.EXIT_USAGE)
+
+        for state, err_code, expected_rc in (
+            ("login_required", "login_required", keyring2cli.EXIT_AUTH),
+            ("quota_exhausted", "keyring_jelly_required", keyring2cli.EXIT_QUOTA),
+            ("blocked", "action_approval_required", keyring2cli.EXIT_APPROVAL),
+            ("uncertain", "uncertain", keyring2cli.EXIT_ERROR),
+        ):
+            with patch.object(
+                keyring2cli.client,
+                "invoke",
+                return_value={"id": JOB, "state": state, "error": err_code},
+            ):
+                code, _, _ = run_cli("ask", "check")
+            self.assertEqual(code, expected_rc)
+
+        with patch.object(
+            keyring2cli.client,
+            "invoke",
+            side_effect=client.ClientError("keyring_jelly_required", "paid jelly blocked"),
+        ):
+            code, _, _ = run_cli("quota")
+        self.assertEqual(code, keyring2cli.EXIT_QUOTA)
+
+    def test_repl_and_install_cli(self) -> None:
+        def fake_invoke(name: str, _args: dict) -> dict:
+            if name == "keyring_device_observe":
+                return {"jelly_required": False}
+            if name == "keyrimation_submit":
+                return {"id": JOB, "state": "completed", "output": "완료"}
+            return {}
+
+        with patch.object(keyring2cli.client, "invoke", side_effect=fake_invoke):
+            code, out, _ = run_cli(stdin_text="/observe\n질문\n/exit\n", tty=True)
+        self.assertEqual(code, 0)
+        self.assertIn("jelly_required", out)
+        self.assertIn("완료", out)
+
+        with TemporaryDirectory() as tmp:
+            code, out, _ = run_cli("install-cli", "--bin-dir", tmp, "--json")
+            self.assertEqual(code, 0)
+            shim = Path(tmp) / "keyring"
+            self.assertEqual(Path(json.loads(out)["path"]), shim.resolve())
+            self.assertTrue(shim.is_file())
+            code, out, _ = run_cli("install-cli", "--bin-dir", tmp, "--uninstall", "--json")
+            self.assertEqual((code, json.loads(out)["removed"]), (0, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

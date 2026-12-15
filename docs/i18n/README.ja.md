@@ -4,7 +4,7 @@
 
 **Keyrimation (Keyring2api)** は [Keyring (`keyringapp.ai`, `com.ilevit.pmf.pepper`)](https://keyringapp.ai/) を Python 3.10+ 標準ライブラリのみでローカル OpenAI 互換 HTTP/1.1 API およびローカル・リモート MCP サーバーとして公開するゲートウェイです。
 
-- **Android / macOS / Aside / Chrome CDP** の5系統トランスポートに対応。
+- ブラウザー接続は実験機能です。公開サイトに入力欄はありません。チャット用の `--url` が必要です。ローカル ADB では対象端末で ADB Keyboard を選択してください。
 - **有料 Jelly 消費保護 (`free_quota_only`)**: 無料枠超過時の有料 Jelly 消費プロンプトを既定でブロック (`keyring_jelly_required`) し、決済・予約・解約・通話承認は自動操作しません (`action_approval_required`)。
 
 ```sh

@@ -1,5 +1,7 @@
 # Keyring2api API (`v0.2.0`)
 
+Check `GET /v1/readiness` before creating a turn. A blocked device can return HTTP 503 without queuing a new job. An identical keyed replay can still retrieve a previous job. A connector reports readiness for 60 seconds after worker activity. Set `X-Keyring-Jelly-Policy` to `free_quota_only` or `jelly_spend_opt_in` to require that policy at submission. A mismatch returns HTTP 409 with `keyring_transport_changed`.
+
 Use base URL `http://127.0.0.1:8093/v1`, owner key `~/.keyrimation/owner.key`, and model `keyring2api` (or canonical `keyrimation`). Both HTTP listeners speak **HTTP/1.1 keep-alive** and return `X-Should-Retry: false` on errors and `202` pending results.
 
 ## Owner Endpoints (`8093`)

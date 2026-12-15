@@ -1,8 +1,8 @@
-# Keyrimation · Keyring2api (English Reference)
+# Keyrimation · Keyring2api (킬동화)
 
 [English](../../README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-**Keyrimation (Keyring2api)** exposes [Keyring (`keyringapp.ai`, Levit Inc., `com.ilevit.pmf.pepper`)](https://keyringapp.ai/) as a local OpenAI-compatible HTTP/1.1 API (`/v1/chat/completions`, `/v1/responses`) and local/remote MCP gateway using only Python 3.10+ stdlib.
+**Keyrimation (킬동화)** connects [Keyring](https://keyringapp.ai/) to a local OpenAI-compatible API for Chat Completions and Responses, a Python CLI and an MCP server. Use [keyring2cli.py](../skills/keyring-cli/SKILL.md) to submit prompts, pipe text and attach files. Jelly spending is blocked by default. Requires Python 3.10+ on macOS or Linux.
 
 ## Connection requirements
 

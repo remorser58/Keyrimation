@@ -51,6 +51,28 @@ class DeviceBridgeTests(unittest.TestCase):
         self.assertEqual(classify_texts(["오늘 무료 한도를 모두 사용했어요."])[:2], ("quota_exhausted", False))
         self.assertEqual(classify_texts(["로그인이 필요합니다."])[:2], ("login_required", False))
 
+    def test_jelly_cost_labels_and_balances(self):
+        costs = ["Cost: 2 Jellies", "Cost：１ Jelly", "필요 젤리: 3개", "필요 젤리 3개"]
+        balances = ["Jelly balance: 20", "보유 젤리: 3개"]
+        for label in costs + balances:
+            with self.subTest(label=label):
+                expected = ("keyring_jelly_required", False) if label in costs else ("ready", True)
+                self.assertEqual(classify_texts([label])[:2], expected)
+                self.assertEqual(classify_texts([label], allow_jelly=True)[:2], ("ready", True))
+
+    @unittest.skipUnless(dbmod.osascript_path(), "JXA requires macOS")
+    def test_jxa_jelly_cost_labels_and_balances(self):
+        # Exercise the shared expression in JavaScriptCore without opening an app.
+        labels = ["Cost: 2 Jellies", "필요 젤리: 3개", "Jelly balance: 20", "보유 젤리: 3개"]
+        script = (
+            'const spend = new RegExp(' + json.dumps(dbmod.JELLY_SPEND) + ', "i");\n'
+            'const labels = ' + json.dumps(labels) + ';\n'
+            r'function run() { return JSON.stringify(labels.map(s => spend.test(s.replace(/\s/g, "")))); }'
+        )
+        result = subprocess.check_output([dbmod.osascript_path(), "-l", "JavaScript", "-e", script],
+                                         text=True, timeout=10)
+        self.assertEqual(json.loads(result), [True, True, False, False])
+
     def test_macos_jxa_passes_prompt_via_stdin_and_deduplicates_by_receipt(self):
         bridge = DeviceBridge(DeviceTarget(transport="macos", app_path=str(self.app)), self.home)
         seen_argv = []

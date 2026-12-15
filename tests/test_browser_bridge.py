@@ -134,6 +134,25 @@ class BrowserBridgeTests(FakeAsideMixin, unittest.TestCase):
             with self.assertRaises(BrowserError):
                 provider_url(bad)
 
+    def test_cost_labels_prevent_sends_but_balances_allow_them(self):
+        aside = self._make_fake_aside(self.bin_dir, self.state_file, self.log_file)
+        with mock.patch.object(bb, "aside_command", return_value=aside):
+            bridge = BrowserBridge(BrowserTarget(transport="aside", aside_profile=UUID1), self.home)
+            self.addCleanup(bridge.close)
+            for i, label in enumerate(("Cost: 2 Jellies", "필요 젤리: 3개", "Jelly balance: 20", "보유 젤리: 3개")):
+                with self.subTest(label=label):
+                    self.state_file.write_text(json.dumps({
+                        "app_open": True, "has_composer": True, "texts": [], "turns": [],
+                        "guards": [label], "buttons": ["Send"], "reply_on_send": "완료",
+                    }), encoding="utf-8")
+                    result = bridge.ask(f"label-{i}", "확인", wait=5)
+                    if i < 2:
+                        self.assertEqual(result, ("quota_exhausted", None))
+                        self.assertFalse(self.log_file.exists())
+                    else:
+                        self.assertEqual(result, ("completed", "완료"))
+                        self.assertEqual(len(self.log_file.read_text().splitlines()), i - 1)
+
     def test_aside_jelly_gate_approval_gate_and_single_send_receipt(self):
         self.state_file.write_text(json.dumps({
             "app_open": True, "has_composer": True, "busy": False,

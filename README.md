@@ -1,8 +1,10 @@
-# Keyrimation · Keyring2api (키링동화 · 키링쫀쿠)
+# Keyrimation · Keyring2api (킬동화)
 
 **English** | [한국어](docs/i18n/README.ko.md) | [日本語](docs/i18n/README.ja.md) | [简体中文](docs/i18n/README.zh-CN.md)
 
-**Keyrimation (Keyring2api · 키링동화 · 키링쫀쿠)** exposes [Keyring (`keyringapp.ai`, Levit Inc., `com.ilevit.pmf.pepper`)](https://keyringapp.ai/) as a **local OpenAI-compatible HTTP/1.1 API (`/v1/chat/completions`, `/v1/responses`)** and a **local/remote MCP gateway** with a **paid "젤리 (Jelly)" & irreversible action protection gate** — powered purely by Python 3.10+ standard library.
+**Keyrimation (킬동화)** connects [Keyring](https://keyringapp.ai/) to a local OpenAI-compatible API for Chat Completions and Responses, a Python CLI and an MCP server. Use [keyring2cli.py](docs/skills/keyring-cli/SKILL.md) to submit prompts, pipe text and attach files. Jelly spending is blocked by default. Requires Python 3.10+ on macOS or Linux.
+
+**킬동화(Keyrimation)**는 [키링(Keyring)](https://keyringapp.ai/)을 로컬 OpenAI 호환 API와 MCP 서버로 연결합니다. [keyring2cli.py](docs/skills/keyring-cli/SKILL.md)로 터미널에서 질문하거나 파일과 표준 입력을 함께 보낼 수 있습니다. 젤리 사용은 기본적으로 차단합니다. macOS와 Linux에서 Python 3.10 이상으로 실행하며 외부 Python 패키지가 필요 없습니다.
 
 ## Connection requirements
 
@@ -18,7 +20,7 @@ Start the server, then run `python3 -B keyring2api.py status` in a second termin
 
 Related sibling projects:
 - [Bot Hub (`bothub`)](https://github.com/remorser58/bothub): Unified local orchestrator and shared agent threads across providers and external bots.
-- [Picklimation · Pickle2api (피클동화)](https://github.com/remorser58/Picklimation): Pickle local API & MCP bridge.
+- [Picklimation · Pickle2api (핔동화)](https://github.com/remorser58/Picklimation): Pickle local API & MCP bridge.
 - [Musemation · Muse2api (뮺동화)](https://github.com/remorser58/Musemation): Meta Muse local API & MCP bridge.
 - [Duetomation · Duet2api (듓동화)](https://github.com/remorser58/Duetomation): Claude Duet local API & MCP bridge.
 
@@ -81,7 +83,7 @@ python3 -B tools/build_release.py --output /tmp/keyrimation-dist
 
 ## CLI (`keyring2cli.py`, 2cli)
 
-Agent-native CLI wrapper around the local `keyring2api` / `server.py` owner API with piped stdin, `-f <file>` context, interactive REPL (`/observe`, `/device`, `/control`), and semantic exit codes (`0` OK, `1` error, `2` usage, `3` auth, `4` `keyring_jelly_required`/quota, `5` `action_approval_required`) — see [SKILL.md](docs/skills/keyring-cli/SKILL.md).
+Start the Keyring2api server first. The [Keyring CLI guide](docs/skills/keyring-cli/SKILL.md) covers the interactive shell, files, standard input and exit codes. If `keyring` is already installed by another program, use `python3 -B keyring2cli.py` directly or choose a separate directory with `--bin-dir`.
 
 ```sh
 python3 -B keyring2cli.py install-cli --json   # Install ~/.local/bin/keyring

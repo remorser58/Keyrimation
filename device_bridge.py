@@ -58,7 +58,9 @@ JELLY_MARKERS = JELLY_EMPTY_MARKERS + (
 # not a balance such as "보유 젤리 3개".
 JELLY_SPEND: Final = (
     r"(?:젤리(?:를|가)?(?:[0-9]+개?)?|[0-9]+개?(?:의)?젤리)(?:를|가)?(?:차감|소모|소비|사용|필요|소요)"
-    r"|(?:use|spend|costs?|deduct|requires?|needs?)[0-9]*jell(?:y|ies)"
+    r"|(?:필요|소요|필수|사용|차감|소모|소비):?젤리(?:수량|개수)?[:=]?[0-9]+"
+    r"|(?:use|spend|costs?|deduct|requires?|needs?)[:=]?[0-9]*jell(?:y|ies)"
+    r"|(?:required|needed)jell(?:y|ies)[:=]?[0-9]+"
     r"|jell(?:y|ies)(?:(?:is|are)?(?:required|needed)|willbe(?:used|deducted))"
 )
 QUOTA_MARKERS = (

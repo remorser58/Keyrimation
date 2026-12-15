@@ -22,4 +22,4 @@ To prepare a draft on GitHub, select the version tag in Offline CI and enable `d
 
 - **Paid Jelly guard**: Free quota is enforced by default across device apps AND web sessions (`free_quota_only` -> `keyring_jelly_required` / `quota_exhausted`). Only opt in via `python3 -B keyring2api.py allow-jelly` while stopped.
 - **Manual approval**. When the bridge detects a confirmation prompt, inspect it in the app. UI automation cannot verify the provider’s billing or guarantee detection of every prompt.
-- **Recovery (`uncertain`)**: Interrupted `running` turns hold the route/account on startup (`recover_device`) with SQLite WAL + atomic `0600` single-send `receipt.json`.
+- **Uncertain delivery**. Check the previous job and conversation in Keyring before resuming. Do not submit the same task with a new key. Run `python3 -B client.py accounts` with the server's home and owner port. If `route_paused` is set, use `python3 -B client.py resume`. Check the list again and use `python3 -B client.py account-resume NAME` only for a remaining account hold you have resolved. Resuming may release queued work. Bot Hub has its own holds, visible in `bothub.py doctor --only keyring`.

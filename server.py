@@ -20,13 +20,14 @@ import chat
 import api_product
 import local_mcp
 import responses_api
-from browser_bridge import BrowserBridge, BrowserError, BrowserTarget, DEFAULT_CDP_PORT, DEFAULT_URL
+from browser_bridge import BrowserBridge, BrowserError, BrowserTarget
+import targets
 from browser_queue import BrowserRunner
-from device_bridge import DeviceBridge, DeviceError, DeviceTarget, DEFAULT_MACOS_APP
+from device_bridge import DeviceBridge, DeviceError
 from device_queue import DeviceRunner
 from ledger import (ACCOUNT_NAME, ACTIVE_JOBS, DEFAULT_ACCOUNT, FAILURE_SECONDS, FINAL, MAX_ACCOUNTS, MAX_RUNS,
                     MODELS, RUN_PAGE, OUTPUT_BYTES, PROMPT_BYTES, REPLAY_SECONDS, TTL_SECONDS, VERSION,
-                    Ledger, Problem, require, valid_account)
+                    Ledger, Problem, is_device_transport, require, valid_account)
 import omp_profile
 import worker
 import workspace
@@ -75,7 +76,7 @@ HINTS = {
     "server_stopping": "The server is stopping. Nothing was run.",
     "invalid_after": "The only query on this path is after, a whole number.",
     "stale_or_wrong_ticket": "Call reserve again. A ticket belongs to one job.",
-    "keyring_transport_changed": "The server now uses another transport than this request pinned. Submit again.",
+    "keyring_transport_changed": "The transport or Jelly policy changed. Check the current settings before submitting again.",
     "keyring_jelly_required": "Keyring asked to spend or top up paid Jelly. Free quota is enforced by default; run allow-jelly while stopped to allow Jelly spend (payments remain manual).",
     "device_transport_inactive": "Device/browser actions are available only when running in macos, droid, aside or cdp mode.",
     "device_action_forbidden": "Only safe UI navigation actions (open_app, refresh, scroll_up, scroll_down) are permitted.",
@@ -97,7 +98,11 @@ HINTS = {
     "browser_page_changed": "The attached Keyring browser page reloaded unexpectedly during inspection.",
     "browser_timeout": "Timed out communicating with the attached browser session.",
     "browser_navigation_failed": "Failed to navigate the attached browser tab to Keyring.",
-    "browser_composer_unavailable": "Open a Keyring chat screen in the attached browser tab first.",
+    "browser_composer_unavailable": "Use an actual Keyring chat URL with one composer and a Send button. The public download page has no chat.",
+    "browser_draft_present": "Save or remove the unsent draft in the selected chat before dispatch.",
+    "browser_ambiguous_tab": "Keep just one tab open at the selected chat URL on this debugging port.",
+    "browser_receipt_invalid": "Stop the server and reconcile the last browser turn with the saved receipt before resuming.",
+    "adb_unicode_input_required": "Select ADB Keyboard (com.android.adbkeyboard/.AdbIME) on the intended device or configure DroidPod.",
     "browser_provider_busy": "Keyring Web is currently generating a reply. Try again shortly.",
     "device_directory_refused": "Ensure the private state folder belongs to you with permissions 0700.",
     "device_app_not_installed": "Install Keyring.app on macOS or configure --backend droid with adb/DroidPod.",
@@ -105,6 +110,8 @@ HINTS = {
     "device_composer_unavailable": "Navigate to a Keyring chat input screen and dismiss any blocking dialog.",
     "device_provider_busy": "Keyring is currently finishing a response. Try again shortly.",
     "device_timeout": "Timed out inspecting or communicating with the local device.",
+    "device_starting": "Check /v1/readiness after the first device observation.",
+    "browser_starting": "Check /v1/readiness after the first browser observation.",
     "device_unavailable": "Could not reach the local Keyring device bridge.",
     "device_protocol_error": "Received malformed UI payload from the device bridge.",
     "macos_automation_unsupported": "macOS UI automation requires macOS and /usr/bin/osascript.",
@@ -252,11 +259,21 @@ def account_key(home, account, remove=False):
 @contextmanager
 def instance(home):
     import fcntl
-    with (home / "server.lock").open("a") as lock:
+    try:
+        fd = os.open(home / "server.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        raise SystemExit("Cannot open the private server lock. Check server.lock and its owner.") from None
+    with os.fdopen(fd, "wb") as lock:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size:
+            raise SystemExit("Use an empty, private server.lock file owned by this account.")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("A server already owns this directory.") from None
+        # Earlier setup commands created this empty file with the caller's umask.
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
         yield
 
 
@@ -288,7 +305,13 @@ class ConnectionStatus:
         with self._lock:
             last = max((at for account, at in self._workers.items()
                         if eligible is None or account in eligible), default=None)
-            return {"transport": transport, "worker_seen_at": last, "reply_seen_at": self._reply}
+            result = {"transport": transport, "worker_seen_at": last, "reply_seen_at": self._reply}
+            if eligible is not None and transport == "connector":
+                now = int(self._clock())
+                result["ready_accounts"] = sorted(
+                    name for name, at in self._workers.items()
+                    if name in eligible and 0 <= now - at <= api_product.WORKER_FRESH_SECONDS)
+            return result
 
 
 def connection_status(store):
@@ -495,12 +518,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_owner(self, data):
         db, path = self.server.store, self.path
-        if self.server.product:
+        if self.command == "POST" and path in ("/v1/jobs", "/v1/chat/completions", "/v1/responses"):
+            expected = self.header("X-Keyring-Transport", None)
+            require(expected is None or expected == db.routes[MODELS[0]],
+                    "keyring_transport_changed", 409)
+            policy = self.header("X-Keyring-Jelly-Policy", None)
+            require(policy is None or policy == db.jelly_policy(), "keyring_transport_changed", 409)
+        if self.server.product or (self.command == "GET" and path in ("/v1/readiness", "/v1/health")):
             data = api_product.normalize(data)
-            if self.command == "POST" and path == "/v1/responses":
-                expected = self.header("X-Keyring-Transport", None)
-                require(expected is None or expected == db.routes[MODELS[0]],
-                        "keyring_transport_changed", 409)
             if api_product.route(self, data, failure=failure, error_body=error_body):
                 return
         if self.command == "GET":
@@ -527,9 +552,10 @@ class Handler(BaseHTTPRequestHandler):
                     "connection": self.server.activity.snapshot(db.routes[MODELS[0]]),
                     "stream": "buffered_sse", "tools": False, "usage": False,
                     "chat_wait_seconds": self.server.chat_wait, "fallback": False,
-                    "workspace": worker.workspace_mode(db),
+                    "workspace": worker.workspace_mode(db) if not is_device_transport(db.routes[MODELS[0]]) else "none",
                     "omp_profile": db.profile.summary() if db.profile else None,
-                    "exec": {"enabled": worker.workspace_mode(db) == "exec", "confinement": "sandbox-exec",
+                    "exec": {"enabled": not is_device_transport(db.routes[MODELS[0]]) and worker.workspace_mode(db) == "exec",
+                             "confinement": "sandbox-exec",
                              "project_writes": db.exec_writes_project(MODELS[0]),
                              "network": "+".join(kind for kind, on in (
                                  ("internet", db.workspace and db.workspace.network),
@@ -578,10 +604,6 @@ class Handler(BaseHTTPRequestHandler):
             action = m.group(1)
             require(action in {t["name"] for t in workspace.TOOLS}, "unknown_action", 404)
             return self.send(200, db.owner_workspace(action, data))
-        if path in ("/v1/jobs", "/v1/chat/completions"):
-            expected = self.header("X-Keyring-Transport", None)
-            require(expected is None or expected == db.routes[MODELS[0]],
-                    "keyring_transport_changed", 409)
         if path == "/v1/jobs":
             job, fresh = db.submit(self.header("Idempotency-Key"), data)
             return self.send(201 if fresh else 200, job)
@@ -658,62 +680,18 @@ def run(args, home):
             if accounts != (DEFAULT_ACCOUNT,):
                 raise SystemExit("Keep named connector keys in a separate --home from device mode.")
             saved = api_product.read_config(home)
-            if device_transport in ("aside", "cdp"):
-                pool_cfg = {DEFAULT_ACCOUNT: {
-                    "url": getattr(args, "browser_url", None) or saved.get("url") or DEFAULT_URL,
-                    "aside_profile": getattr(args, "aside_profile", None) or (saved.get("aside_profiles") or {}).get(DEFAULT_ACCOUNT),
-                    "chrome_profile": getattr(args, "chrome_profile", None) or (saved.get("chrome_profiles") or {}).get(DEFAULT_ACCOUNT),
-                    "cdp_port": getattr(args, "cdp_port", None) or saved.get("cdp_port") or DEFAULT_CDP_PORT,
-                }}
-                for name, entry in saved.get("browser_accounts", {}).items():
-                    extra = entry if isinstance(entry, dict) else {"url": entry}
-                    pool_cfg[name] = {
-                        "url": extra.get("url") or pool_cfg[DEFAULT_ACCOUNT]["url"],
-                        "aside_profile": (saved.get("aside_profiles") or {}).get(name) or extra.get("aside_profile"),
-                        "chrome_profile": (saved.get("chrome_profiles") or {}).get(name) or extra.get("chrome_profile"),
-                        "cdp_port": extra.get("cdp_port") or pool_cfg[DEFAULT_ACCOUNT]["cdp_port"],
-                    }
-                device_binding = {}
-                try:
-                    for name, cfg in pool_cfg.items():
-                        bridge = BrowserBridge(BrowserTarget(
-                            transport=device_transport,
-                            account=name,
-                            url=cfg["url"],
-                            aside_profile=cfg.get("aside_profile"),
-                            chrome_profile=cfg.get("chrome_profile"),
-                            cdp_port=int(cfg.get("cdp_port") or DEFAULT_CDP_PORT),
-                        ), home)
-                        stack.callback(bridge.close)
-                        device_binding[name] = bridge.binding_id()
-                        bridges[name] = bridge
-                except BrowserError as exc:
-                    raise SystemExit("Browser setup failed: " + exc.code) from None
-            else:
-                pool_cfg = {DEFAULT_ACCOUNT: {
-                    "app_path": getattr(args, "app_path", None) or saved.get("app_path") or DEFAULT_MACOS_APP,
-                    "adb_serial": getattr(args, "adb_serial", None) or saved.get("adb_serial"),
-                    "droidpod_url": getattr(args, "droidpod_url", None) or saved.get("droidpod_url"),
-                    "droidpod_key_file": getattr(args, "droidpod_key_file", None) or saved.get("droidpod_key_file"),
-                }}
-                for name, entry in saved.get("device_accounts", {}).items():
-                    pool_cfg[name] = {**pool_cfg[DEFAULT_ACCOUNT], **entry}
-                device_binding = {}
-                try:
-                    for name, cfg in pool_cfg.items():
-                        bridge = DeviceBridge(DeviceTarget(
-                            transport=device_transport,
-                            account=name,
-                            app_path=cfg["app_path"],
-                            adb_serial=cfg.get("adb_serial"),
-                            droidpod_url=cfg.get("droidpod_url"),
-                            droidpod_key_file=cfg.get("droidpod_key_file"),
-                        ), home)
-                        stack.callback(bridge.close)
-                        device_binding[name] = bridge.binding_id()
-                        bridges[name] = bridge
-                except DeviceError as exc:
-                    raise SystemExit("Device setup failed: " + exc.code) from None
+            saved["backend"] = device_transport
+            targets.select_default(saved, args)
+            device_binding = {}
+            try:
+                for target in targets.resolve(saved):
+                    bridge = (BrowserBridge(target, home) if isinstance(target, BrowserTarget)
+                              else DeviceBridge(target, home))
+                    stack.callback(bridge.close)
+                    device_binding[target.account] = bridge.binding_id()
+                    bridges[target.account] = bridge
+            except (BrowserError, DeviceError) as exc:
+                raise SystemExit(HINTS.get(exc.code, exc.code)) from None
         profile = None
         if getattr(args, "omp_profile", False):
             try:
@@ -842,6 +820,8 @@ def main():
     serve.add_argument("--keyrimation-cap", type=int)
     args = parser.parse_args()
     home = Path(os.getenv("KEYRIMATION_HOME") or DEFAULT_HOME).expanduser()
+    if args.command == "serve":
+        targets.check_worker_host(args.public_host, args.device_transport)
     private(home)
     if args.command == "init":
         with instance(home):
@@ -856,7 +836,11 @@ def main():
             path = home / "jobs.sqlite3"
             if not path.exists():
                 raise SystemExit("Missing job ledger. Run server.py init first.")
-            policy = Ledger(path).set_jelly_policy(args.command == "allow-jelly")
+            store = Ledger(path)
+            allow = args.command == "allow-jelly"
+            if allow and store.jelly_policy() == "free_quota_only" and store.device_busy():
+                raise SystemExit("진행 중인 무료 작업을 완료하거나 취소한 뒤 젤리 사용을 허용하세요.")
+            policy = store.set_jelly_policy(allow)
         print("Keyring Jelly policy:", policy)
         return
     if args.command in ("account-add", "account-remove"):

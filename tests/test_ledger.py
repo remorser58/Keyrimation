@@ -18,7 +18,7 @@ class LedgerParityTests(unittest.TestCase):
         self.store = self.home / "jobs.sqlite3"
 
     def test_wal_enabled_and_jelly_policy_persists(self):
-        self.assertEqual(VERSION, "0.2.0")
+        self.assertEqual(VERSION, "0.3.0")
         db = Ledger(self.store, create=True)
         with sqlite3.connect(self.store) as raw:
             mode = raw.execute("PRAGMA journal_mode").fetchone()[0]

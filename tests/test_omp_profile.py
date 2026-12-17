@@ -549,10 +549,10 @@ class CommandTests(Base):
             self.assertEqual(("/work/skill_read" in spec["paths"], spec["servers"][0]["url"]),
                              (profiled, "https://" + host))
         # A version edited by hand is the owner's, not a form any release generated.
-        spec["info"]["version"] = "0.3.0"
+        spec["info"]["version"] = "99.99.99"
         path.write_text(json.dumps(spec))
         self.assertEqual(self.run_cli("connect.py", "--prepare", "--omp-profile").returncode, 1)
-        self.assertEqual(json.loads(path.read_text())["info"]["version"], "0.3.0")
+        self.assertEqual(json.loads(path.read_text())["info"]["version"], "99.99.99")
         # A skill folder inside the project could be changed by its commands: the server does not start.
         overlap = self.run_cli("server.py", "serve", "--omp-profile", "--workspace", str(self.kit),
                                "--port", "45671", "--worker-port", "45672")

@@ -1,4 +1,5 @@
 """SQLite WAL, long-poll reserve wakeup, Jelly policy and aside/cdp recovery tests."""
+from contextlib import closing
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -22,7 +23,7 @@ class LedgerParityTests(unittest.TestCase):
     def test_wal_enabled_and_jelly_policy_persists(self):
         self.assertEqual(VERSION, "0.3.0")
         db = Ledger(self.store, create=True)
-        with sqlite3.connect(self.store) as raw:
+        with closing(sqlite3.connect(self.store)) as raw:
             mode = raw.execute("PRAGMA journal_mode").fetchone()[0]
         self.assertEqual(mode.lower(), "wal")
         self.assertEqual(db.jelly_policy(), "free_quota_only")

@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import select
 import socket
-import subprocess
 from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase, mock, skipUnless
@@ -415,11 +414,9 @@ class WorkspaceTests(TestCase):
         locked.mkdir()
         (locked / "a.md").write_text("a")
         if os.name == "nt":
-            for path, permission in ((locked, "DC"), (locked / "a.md", "D")):
-                subprocess.run(["icacls", str(path), "/deny", host_support.EVERYONE + f":({permission})"],
-                               check=True, capture_output=True)
-                self.addCleanup(subprocess.run, ["icacls", str(path), "/remove:d", host_support.EVERYONE],
-                                check=True, capture_output=True)
+            # The CRT shares reads and writes, but denies deletion and renaming until close.
+            held = (locked / "a.md").open("rb")
+            self.addCleanup(held.close)
         else:
             locked.chmod(0o555)
             self.addCleanup(locked.chmod, 0o755)

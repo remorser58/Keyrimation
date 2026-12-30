@@ -24,7 +24,6 @@ from ledger import is_device_transport
 
 MODEL, = server.MODELS
 ENV = MODEL.upper()
-PORT = api_product.DEFAULT_PORT
 ACCOUNT = "https://keyringapp.ai/"
 
 
@@ -57,12 +56,8 @@ def cli():
     p.add_argument("--browser-url")
     a = p.parse_args()
     a.home = Path(os.getenv(ENV + "_HOME") or server.DEFAULT_HOME).expanduser().absolute()
-    if a.port is None or a.worker_port is None and not a.check:
-        saved = api_product.read_config(a.home)
-        if a.port is None:
-            a.port = saved.get("port", PORT)
-        if a.worker_port is None:
-            a.worker_port = saved.get("worker_port", PORT + 1)
+    if a.port is None or (a.worker_port is None and not a.check):
+        api_product.listener_ports(a, api_product.read_config(a.home))
     if a.open and (a.check or a.prepare):
         p.error("--open은 서버를 시작할 때만 사용하세요.")
     if not 1 <= a.port <= 65535:
@@ -86,7 +81,15 @@ def read_fragment(path):
     return raw
 
 
-EARLIER = frozenset()
+# Fingerprints of shipped plain and profiled connectors, with the owner's host normalized.
+EARLIER = frozenset({
+    "afdbd749d69c7ef4e5f62850b53b1a0952a775e61903856f34ae66658836470d",
+    "6d46e51489d048b99c5b580e504234d1d3a0590a16f69f95bba634ad15c8653e",
+    "ea0773f1adee0c85af7515bdd677c15828e689075697d27404b9cb91add273c6",
+    "b67a5afae748f1ae8d6b756535a62966b381c864708c32eac33cfc68034174a0",
+    "12d8f52efaf1f8b043ba5365a6c5b7742426d7c78314aad96ba91bc67e8d6f65",
+    "33748fb7d73e802bb7478e38355323a764f5cca50bc52bc9a9db26f10d82bd53",
+})
 
 
 def canonical(spec, host=None):

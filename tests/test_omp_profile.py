@@ -284,7 +284,7 @@ class ProfileTests(Base):
         self.assertEqual([p.name for p in self.home.iterdir()], [omp_profile.FILE])
         # A build that stopped left its staging file: another build never touches it (it may be live).
         stopped = self.home / ".omp-profile-stopped.tmp"
-        stopped.write_text("partial")
+        stopped.write_text("partial", encoding="utf-8", newline="\n")
         # A procedure skill_read would not serve is not offered, and is on record with the one the
         # renderer missed.
         (self.kit / "skills/programming/references/pre-edit.md").write_bytes(b"\x00")
@@ -305,7 +305,7 @@ class ProfileTests(Base):
         stored = built.summary()
         with self.assertRaisesRegex(ProfileError, "no preset for 'other-model'"):
             omp_profile.build(str(self.home), str(self.kit), "other-model", self.roots, bun=BUN)
-        (self.kit / "index.ts").write_text("export {}\n")
+        (self.kit / "index.ts").write_text("export {}\n", encoding="utf-8", newline="\n")
         with self.assertRaisesRegex(ProfileError, "subagent wrapper"):
             omp_profile.build(str(self.home), str(self.kit), "known-model", self.roots, bun=BUN)
         (self.kit / "src/request/presets.ts").unlink()
@@ -352,7 +352,7 @@ class ProfileTests(Base):
                                   ({"network": True, "sockets": True}, "open closed")):
             rules = workspace.profile(str(root), str(scratch), str(Path.home().resolve()), **options)
             out = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, "/usr/bin/python3", "-c", probe],
-                                 cwd=root, capture_output=True, text=True, timeout=30,
+                                 cwd=root, capture_output=True, encoding="utf-8", timeout=30,
                                  env={"PATH": "/usr/bin:/bin", "HOME": str(scratch), "TMPDIR": str(scratch)})
             self.assertEqual(" ".join(out.stdout.split()), expected, out.stderr[-300:])
 
@@ -557,7 +557,7 @@ class CommandTests(Base):
                              (profiled, "https://" + host))
         # A version edited by hand is the owner's, not a form any release generated.
         spec["info"]["version"] = "99.99.99"
-        path.write_text(json.dumps(spec))
+        path.write_text(json.dumps(spec), encoding="utf-8", newline="\n")
         self.assertEqual(self.run_cli("connect.py", "--prepare", "--omp-profile").returncode, 1)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["info"]["version"], "99.99.99")
         # A skill folder inside the project could be changed by its commands: the server does not start.
@@ -577,23 +577,22 @@ class CommandTests(Base):
     def test_the_earlier_digests_are_those_releases_specs(self):
         # Compare the shipped JSON bytes as documents. This also works without an origin remote.
         git = ["git", "-C", str(ROOT)]
-        if subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"], text=True).strip() == "true":
+        if subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"], encoding="utf-8").strip() == "true":
             self.skipTest("release artifacts require complete history")
         name = "connector.openapi.json"
-        revisions = subprocess.check_output([*git, "log", "--format=%H", "--", name], text=True)
+        revisions = subprocess.check_output([*git, "log", "--format=%H", "--", name], encoding="utf-8")
         found = set()
         for revision in revisions.splitlines():
             spec = json.loads(subprocess.check_output([*git, "show", f"{revision}:{name}"]))
             version = spec["info"]["version"]
-            if version in ("0.2.0", "0.3.0", "0.4.0"):
-                found.add(connect.hashlib.sha256(connect.canonical(spec, "HOST").encode()).hexdigest())
-            if version == "0.4.0":
-                # The pool release changes only the worker spec's version. First compare its
-                # default form to the shipped 0.4 document, then exercise the alternate form.
-                with mock.patch.object(config, "VERSION", version):
+            found.add(connect.hashlib.sha256(connect.canonical(spec, "HOST").encode()).hexdigest())
+            with mock.patch.object(config, "VERSION", version):
+                if version != "0.1.0":
                     self.assertEqual(config.connector("connector.example.com"), spec)
-                    profiled = config.connector("connector.example.com", skills=True)
-                found.add(connect.hashlib.sha256(connect.canonical(profiled, "HOST").encode()).hexdigest())
+                profiled = config.connector("connector.example.com", skills=True)
+            # Keep the shipped paths, including versions before reserve accepted a wait argument.
+            profiled["paths"] = {**spec["paths"], "/work/skill_read": profiled["paths"]["/work/skill_read"]}
+            found.add(connect.hashlib.sha256(connect.canonical(profiled, "HOST").encode()).hexdigest())
         self.assertLessEqual(connect.EARLIER, found)
 
     def test_a_spec_an_earlier_release_generated_is_replaced_and_keeps_its_host(self):
@@ -604,7 +603,7 @@ class CommandTests(Base):
         path = self.home / "connector.openapi.json"
         for spec, known, outcome in ((earlier, True, "replaced"), (earlier, False, "kept"),
                                      ({**earlier, "openapi": True}, True, "kept")):
-            path.write_text(json.dumps(spec))
+            path.write_text(json.dumps(spec), encoding="utf-8", newline="\n")
             path.chmod(0o600)
             digest = connect.hashlib.sha256(connect.canonical(earlier, "HOST").encode()).hexdigest()
             with self.subTest(known=known, spec=spec.get("openapi")), \

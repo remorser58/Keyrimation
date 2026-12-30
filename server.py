@@ -800,8 +800,8 @@ def main():
     serve.add_argument("--cdp-port", type=int)
     serve.add_argument("--browser-url")
     serve.add_argument("--require-idle", action="store_true")
-    serve.add_argument("--port", type=int, default=os.getenv("KEYRIMATION_PORT", str(api_product.DEFAULT_PORT)))
-    serve.add_argument("--worker-port", type=int, default=os.getenv("KEYRIMATION_WORKER_PORT", str(api_product.DEFAULT_PORT + 1)))
+    serve.add_argument("--port", type=int, default=os.getenv("KEYRIMATION_PORT"))
+    serve.add_argument("--worker-port", type=int, default=os.getenv("KEYRIMATION_WORKER_PORT"))
     serve.add_argument("--workspace")
     serve.add_argument("--allow-write", action="store_true")
     serve.add_argument("--allow-exec", action="store_true")
@@ -820,15 +820,13 @@ def main():
     if args.command == "serve":
         targets.check_backend(args.device_transport)
         targets.check_worker_host(args.public_host, args.device_transport)
-    private(home)
+        if args.port is None or args.worker_port is None:
+            api_product.listener_ports(args, api_product.read_config(home))
     if args.command == "init":
-        with instance(home):
-            path = home / "jobs.sqlite3"
-            first = not path.exists() and not any(home.glob("*.key"))
-            Ledger(path, create=first)
-            keys(home, True)
+        api_product.initialize(home)
         print("Private keys and job ledger ready in", home)
         return
+    private(home)
     if args.command in ("allow-jelly", "revoke-jelly"):
         with instance(home):
             path = home / "jobs.sqlite3"

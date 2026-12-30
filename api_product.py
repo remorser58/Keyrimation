@@ -288,6 +288,14 @@ def owner_port(home):
     return str(read_config(home).get("port", DEFAULT_PORT))
 
 
+def listener_ports(args, config):
+    """Keep foreground servers and bootstrap clients on the same configured ports."""
+    if args.port is None:
+        args.port = config.get("port", DEFAULT_PORT)
+    if args.worker_port is None:
+        args.worker_port = config.get("worker_port", DEFAULT_PORT + 1)
+
+
 def validate_options(config):
     for name in ("port", "worker_port"):
         if name in config and (type(config[name]) is not int or not 1 <= config[name] <= 65535):

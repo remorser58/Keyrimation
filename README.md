@@ -41,6 +41,8 @@ python -B keyring2api.py serve
 
 Use `python -B keyring2api.py status` in a second terminal. The optional `keyring.cmd` launcher points to this checkout and interpreter. Add its folder to your user PATH for other terminals. Use Ctrl+C to stop the server. [Windows operating notes](OPERATIONS.md#native-windows) cover Android discovery, browser sessions, UTF-8 and private state.
 
+On Windows, `cmd.exe` can expand `%TEMP%` and similar text in a `.cmd` argument, even from PowerShell. To keep the text literal, run `python -B keyring2cli.py ask 'Explain %TEMP%'` from the repository in PowerShell. For arbitrary input, pipe UTF-8 text to `python -B keyring2cli.py ask -`.
+
 
 ## Interactive start
 

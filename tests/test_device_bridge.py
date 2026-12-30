@@ -71,7 +71,7 @@ class DeviceBridgeTests(unittest.TestCase):
             r'function run() { return JSON.stringify(labels.map(s => spend.test(s.replace(/\s/g, "")))); }'
         )
         result = subprocess.check_output([dbmod.osascript_path(), "-l", "JavaScript", "-e", script],
-                                         text=True, timeout=10)
+                                         encoding="utf-8", timeout=10)
         self.assertEqual(json.loads(result), [True, True, False, False])
 
     def test_macos_jxa_passes_prompt_via_stdin_and_deduplicates_by_receipt(self):

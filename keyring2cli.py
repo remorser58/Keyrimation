@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import os
+import re
 import sys
 import time
 import uuid
@@ -90,9 +91,9 @@ def exit_code_for_code(code: str | None) -> int:
 def _read_stdin_text(in_stream: object, limit: int) -> str:
     buf = getattr(in_stream, "buffer", None)
     if buf is not None:
-        raw = buf.read(limit + 1)
+        raw = buf.read(limit + 4)  # optional UTF-8 BOM and one byte beyond the limit
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise CliUsageError("Standard input must be valid UTF-8.") from exc
     else:
@@ -247,6 +248,9 @@ def _install_cli(args: dict, out_stream: object) -> int:
             print(f"Removed {shim}" if existed else f"Not installed: {shim}", file=out_stream)  # type: ignore[arg-type]
         return EXIT_OK
 
+    if shim.suffix == ".cmd" and re.search(r"%[^%]+%", str(bin_dir)):
+        raise CliUsageError("PowerShell expands %NAME% in the launcher path before running it. "
+                            "Choose another directory with --bin-dir.")
     if not existed:
         bin_dir.mkdir(parents=True, exist_ok=True)
         with shim.open("xb") as target:

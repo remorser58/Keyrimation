@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -132,7 +133,7 @@ class Keyring2CliTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             code, out, _ = run_cli("install-cli", "--bin-dir", tmp, "--json")
             self.assertEqual(code, 0)
-            shim = Path(tmp) / "keyring"
+            shim = Path(tmp) / ("keyring.cmd" if os.name == "nt" else "keyring")
             self.assertEqual(Path(json.loads(out)["path"]), shim.resolve())
             self.assertTrue(shim.is_file())
             code, out, _ = run_cli("install-cli", "--bin-dir", tmp, "--uninstall", "--json")

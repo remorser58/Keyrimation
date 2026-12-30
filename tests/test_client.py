@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import host_os
 from tests.test_api import APIHarness
 
 
@@ -13,10 +14,10 @@ CLIENT = ROOT / "client.py"
 
 class ClientTests(APIHarness):
     def _cli(self, *args, check=True):
-        env = {"KEYRIMATION_HOME": str(self.home), "KEYRIMATION_PORT": str(self.owner.server_port), "LC_ALL": "C.UTF-8"}
+        env = {**host_os.environment(("OMATION_MEMORY_WRITER",)), "KEYRIMATION_HOME": str(self.home), "KEYRIMATION_PORT": str(self.owner.server_port), "LC_ALL": "C.UTF-8"}
         return subprocess.run(
             [sys.executable, "-B", str(CLIENT), *args],
-            cwd=ROOT, env=env, text=True, capture_output=True, check=check, timeout=10,
+            cwd=ROOT, env=env, encoding="utf-8", capture_output=True, check=check, timeout=10,
         )
 
     def test_cli_submit_cancel_and_account_pause_resume(self):

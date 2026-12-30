@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 
+import api_product
+import host_os
+import private_state
 import local_mcp
 
 MODELS = ("keyrimation",)
@@ -56,26 +58,23 @@ def encode(obj):
 
 
 def owner_config():
-    port = os.getenv("KEYRIMATION_PORT", "8093")
-    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
-        raise ClientError("config", "KEYRIMATION_PORT must be an integer from 1 to 65535.")
     token = os.getenv("KEYRIMATION_OWNER_KEY")
     if token is None:
         try:
             home = Path(os.getenv("KEYRIMATION_HOME") or "~/.keyrimation").expanduser()
-            directory = home.lstat()
-            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
-                    or directory.st_mode & 0o077):
-                raise ClientError("config", "KEYRIMATION_HOME must be a private owner directory.")
-            fd = os.open(home / "owner.key", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, encoding="ascii") as stream:
-                info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 256):
-                    raise ClientError("config", "owner.key must be a private regular file.")
-                token = stream.read(257).strip()
-        except (OSError, ValueError, RuntimeError):
+            private_state.directory(home)
+            try:
+                port = api_product.owner_port(home)
+            except SystemExit as exc:
+                raise ClientError("config", str(exc)) from None
+            raw, _ = host_os.read_private(home / "owner.key", 256)
+            token = raw.decode("ascii").strip()
+        except (OSError, ValueError, RuntimeError, host_os.NotPrivate):
             raise ClientError("config", "Cannot read owner.key. Check KEYRIMATION_HOME or KEYRIMATION_OWNER_KEY.") from None
+    else:
+        port = os.getenv("KEYRIMATION_PORT", str(api_product.DEFAULT_PORT))
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ClientError("config", "KEYRIMATION_PORT must be an integer from 1 to 65535.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{40,128}", token):
         raise ClientError("config", "Missing or invalid owner key.")
     return int(port), token
@@ -310,6 +309,7 @@ def serve(stdin, stdout):
 
 
 def main(argv=None):
+    host_os.utf8_streams()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     submit = commands.add_parser("submit", help="Queue one job and return its status.")

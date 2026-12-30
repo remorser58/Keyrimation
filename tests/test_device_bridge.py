@@ -2,13 +2,14 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
-import stat
 import subprocess
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
+import host_os
+from tests.host_support import assert_private
 import device_bridge as dbmod
 from device_bridge import DeviceBridge, DeviceError, DeviceTarget, classify_texts
 
@@ -30,7 +31,7 @@ class DeviceBridgeTests(unittest.TestCase):
         self.addCleanup(td.cleanup)
         self.root = Path(td.name).resolve()
         self.home = self.root / "home"
-        self.home.mkdir(mode=0o700)
+        host_os.private_directory(self.home)
         self.app = self.root / "Keyring.app"
         self.app.mkdir()
 
@@ -200,7 +201,7 @@ class DeviceBridgeTests(unittest.TestCase):
         with patch.object(dbmod.time, "sleep"):
             outcome, output = bridge.ask("job-dp-1", "테스트 요청", wait=10)
         self.assertEqual((outcome, output), ("completed", "키링 응답 완료"))
-        self.assertEqual(stat.S_IMODE(bridge.receipt_path.stat().st_mode), 0o600)
+        assert_private(self, bridge.receipt_path)
         self.assertEqual(submitted, ["테스트 요청"])
 
     def test_unmatched_or_unfinished_screen_is_uncertain_and_never_replayed(self):

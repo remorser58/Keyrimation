@@ -2,19 +2,32 @@
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import errno
-import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
 import select
 import socket
+import subprocess
 from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase, mock, skipUnless
 
+import host_os
+from tests import host_support
 import workspace
 from workspace import REASONS, TOOLS, Workspace, MAX_FILE, MAX_LARGE, OUTPUT_HEAD, OUTPUT_TAIL
+
+
+# On Windows the file tools protect read-only files. There is no executable permission bit.
+PROTECTED = 0o400 if os.name == "nt" else 0o700
+
+
+def special_file(path):
+    if os.name == "nt":
+        host_support.link_folder(path, path.parent.parent)
+    else:
+        os.mkfifo(path)
 
 
 class WorkspaceTests(TestCase):
@@ -23,11 +36,11 @@ class WorkspaceTests(TestCase):
         self.addCleanup(tmp.cleanup)
         self.temp = Path(tmp.name).resolve()
         self.root = self.temp / "repo"
-        self.root.mkdir()
+        host_os.private_directory(self.root)
         self.src = self.root / "src"
         self.src.mkdir()
         self.file = self.src / "main.py"
-        self.file.write_text("안녕하세요\nprint(45)\n", encoding="utf-8")
+        self.file.write_text("안녕하세요\nprint(45)\n", encoding="utf-8", newline="")
         self.outside = self.temp / "outside.md"
         self.outside.write_text("outside")
         self.ro = Workspace(str(self.root))
@@ -70,7 +83,7 @@ class WorkspaceTests(TestCase):
     def test_every_refusal_has_a_reason_text(self):
         # Read from the syntax tree: the word of each _require and ValueError call.
         codes, computed = {"invalid_workspace_request"}, set()
-        for node in ast.walk(ast.parse(Path(workspace.__file__).read_text())):
+        for node in ast.walk(ast.parse(Path(workspace.__file__).read_text(encoding="utf-8"))):
             name = isinstance(node, ast.Call) and getattr(node.func, "id", None)
             if name not in ("_require", "ValueError"):
                 continue
@@ -132,7 +145,7 @@ class WorkspaceTests(TestCase):
                        {"expected_sha256":old["sha256"], "create":True}):
             with self.assertRaises(ValueError):
                 self.rw.call("workspace_write", {"path":"src/main.py", "content":"changed", **kwargs})
-        for mode in (0o700, 0o400):
+        for mode in {PROTECTED, 0o400}:
             self.file.chmod(mode)
             with self.assertRaisesRegex(ValueError, "^write_denied$"):
                 self.replace(old["sha256"], "changed")
@@ -167,10 +180,10 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.read("limit.txt")["bytes"], MAX_FILE)
 
     def test_special_files_and_links_are_never_followed(self):
-        (self.root/"link").symlink_to(self.temp, target_is_directory=True)
+        host_support.link_folder(self.root / "link", self.temp)
         (self.root/"victim.md").symlink_to(self.outside)
         os.link(self.outside, self.root/"hard.md")
-        os.mkfifo(self.root/"pipe.txt")
+        special_file(self.root/"pipe.txt")
         for path in ("link/outside.md", "victim.md", "hard.md", "pipe.txt"):
             for op in (self.read, self.create):
                 with self.assertRaises(ValueError):
@@ -184,7 +197,7 @@ class WorkspaceTests(TestCase):
 
     def test_root_replacement_fails_closed(self):
         bad = self.temp/"elsewhere"
-        bad.symlink_to(self.root, target_is_directory=True)
+        host_support.link_folder(bad, self.root)
         for path in ("/", "..", "./folder", "/proc", "/tmp", str(bad), str(bad/"src")):
             with self.assertRaises(ValueError):
                 Workspace(path)
@@ -211,7 +224,7 @@ class WorkspaceTests(TestCase):
             with self.assertRaisesRegex(ValueError, "^workspace_unavailable$"):
                 self.replace(old["sha256"],"incomplete")
         self.assertEqual(old, self.read())
-        with mock.patch("workspace.os.fsync", side_effect=[None,OSError(errno.EIO,"disk")]):
+        with mock.patch("workspace.host_os.sync_folder", side_effect=OSError(errno.EIO, "disk")):
             with self.assertRaisesRegex(ValueError, "^commit_unconfirmed$"):
                 self.replace(old["sha256"],"check this")
         self.assertEqual(self.read()["content"],"check this")
@@ -219,7 +232,7 @@ class WorkspaceTests(TestCase):
 
     def test_a_large_file_is_read_in_parts_of_whole_lines(self):
         text = "".join(f"줄 {n:05d} 내용입니다\n" for n in range(1, 3001))
-        self.file.write_text(text, encoding="utf-8")
+        self.file.write_text(text, encoding="utf-8", newline="")
         raw = text.encode()
         self.assertGreater(len(raw), MAX_FILE)
         first = self.read()
@@ -244,7 +257,7 @@ class WorkspaceTests(TestCase):
         self.file.write_text("x" * (MAX_FILE + 1))
         with self.assertRaisesRegex(ValueError, "^line_too_long$"):
             self.read()
-        self.file.write_text("y\n" * (MAX_LARGE // 2 + 1))
+        self.file.write_text("y\n" * (MAX_LARGE // 2 + 1), newline="")
         with self.assertRaisesRegex(ValueError, "^file_too_large$"):
             self.read()
         self.file.write_text("no newline at the end")
@@ -270,7 +283,7 @@ class WorkspaceTests(TestCase):
                 self.edit(old, new, **more)
             self.assertEqual(str(refused.exception), reason or "invalid_workspace_request")
         self.assertEqual(self.read()["sha256"], done["sha256"])
-        self.file.write_text("a = 1\nb = 1\n")
+        self.file.write_text("a = 1\nb = 1\n", newline="")
         with self.assertRaisesRegex(ValueError, "^text_not_unique$"):
             self.edit("= 1", "= 2")
         self.assertEqual(self.edit("= 1", "= 2", replace_all=True)["replacements"], 2)
@@ -278,7 +291,7 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.edit("b = 2\n", "", expected_sha256=self.read()["sha256"])["bytes"], 6)
         with self.assertRaisesRegex(ValueError, "^read_only$"):
             self.ro.call("workspace_edit", {"path": "src/main.py", "old_text": "a", "new_text": "b"})
-        self.file.chmod(0o700)
+        self.file.chmod(PROTECTED)
         with self.assertRaisesRegex(ValueError, "^write_denied$"):
             self.edit("a = 2", "a = 3")
         self.assertEqual(self.file.read_text(), "a = 2\n")
@@ -286,7 +299,7 @@ class WorkspaceTests(TestCase):
 
     def test_an_edit_reaches_a_file_too_large_for_one_call(self):
         text = "".join(f"value_{n} = {n}\n" for n in range(6000))
-        self.file.write_text(text)
+        self.file.write_text(text, newline="")
         self.assertGreater(len(text), MAX_FILE)
         self.edit("value_5999 = 5999\n", "value_5999 = 'last'\n")
         self.assertEqual(self.file.read_text(), text.replace("= 5999\n", "= 'last'\n"))
@@ -294,7 +307,7 @@ class WorkspaceTests(TestCase):
     def test_directories_are_made_moved_and_removed_without_overwriting(self):
         made = self.rw.call("workspace_mkdir", {"path": "docs"})
         self.assertEqual(made, {"path": "docs", "created": True})
-        self.assertEqual(os.stat(self.root / "docs").st_mode & 0o777, 0o700)
+        host_support.assert_private(self, self.root / "docs")
         for path, reason in (("docs", "already_exists"), ("none/deep", "not_found"), (".", "path_denied"),
                              (".hidden", "path_denied"), ("hooks", "path_denied"), ("../up", "path_denied")):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, f"^{reason}$"):
@@ -338,7 +351,7 @@ class WorkspaceTests(TestCase):
     def test_a_delete_needs_the_version_that_was_read(self):
         digest = self.read()["sha256"]
         (self.root / "link.md").symlink_to(self.outside)
-        os.mkfifo(self.root / "pipe.txt")
+        special_file(self.root / "pipe.txt")
         for args, reason in (({"path": "src/main.py"}, "sha256_required"),
                              ({"path": "src/main.py", "expected_sha256": "0" * 64}, "stale_revision"),
                              ({"path": "src/main.py", "expected_sha256": "short"}, "invalid_workspace_request"),
@@ -363,7 +376,7 @@ class WorkspaceTests(TestCase):
 
     def test_delete_and_move_keep_what_write_protects(self):
         digest = self.read()["sha256"]
-        for mode in (0o444, 0o755):
+        for mode in ({0o444} if os.name == "nt" else {0o444, 0o755}):
             self.file.chmod(mode)
             for name, args in (("workspace_delete", {"path": "src/main.py", "expected_sha256": digest}),
                                ("workspace_move", {"path": "src/main.py", "to": "src/other.py"})):
@@ -385,12 +398,14 @@ class WorkspaceTests(TestCase):
                 path.symlink_to(self.outside)
             else:
                 path.write_text("x")
-                path.chmod(0o755 if name == "run.py" else 0o644)
+                path.chmod(PROTECTED if name == "run.py" else 0o644)
             return path
         for name in (".env", "conftest.py", "run.py", ".git", "link.md", "tool.exe"):
             path = plant(name)
             with self.subTest(entry=name), self.assertRaisesRegex(ValueError, "^directory_not_served$"):
                 self.rw.call("workspace_move", {"path": "pkg", "to": "tests"})
+            if name == "run.py":
+                path.chmod(0o644)
             path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
         self.assertEqual(self.rw.call("workspace_move", {"path": "pkg", "to": "tests"})["moved"], "directory")
         self.assertEqual((self.root / "tests" / "inner" / "notes.md").read_text(), "ok")
@@ -399,8 +414,15 @@ class WorkspaceTests(TestCase):
         locked = self.root / "locked"
         locked.mkdir()
         (locked / "a.md").write_text("a")
-        locked.chmod(0o555)
-        self.addCleanup(locked.chmod, 0o755)
+        if os.name == "nt":
+            for path, permission in ((locked, "DC"), (locked / "a.md", "D")):
+                subprocess.run(["icacls", str(path), "/deny", host_support.EVERYONE + f":({permission})"],
+                               check=True, capture_output=True)
+                self.addCleanup(subprocess.run, ["icacls", str(path), "/remove:d", host_support.EVERYONE],
+                                check=True, capture_output=True)
+        else:
+            locked.chmod(0o555)
+            self.addCleanup(locked.chmod, 0o755)
         with self.assertRaisesRegex(ValueError, "^workspace_unavailable$"):
             self.rw.call("workspace_move", {"path": "locked/a.md", "to": "a.md"})
         self.assertEqual(((locked / "a.md").stat().st_nlink, (self.root / "a.md").exists()), (1, False))
@@ -408,9 +430,12 @@ class WorkspaceTests(TestCase):
 
     def test_a_folder_held_by_another_change_is_reported_as_busy(self):
         digest = self.read()["sha256"]
-        held = os.open(self.src, os.O_RDONLY)
-        self.addCleanup(os.close, held)
-        fcntl.flock(held, fcntl.LOCK_EX)
+        holder = host_support.python(
+            "import os, sys, host_os\n"
+            "fd = host_os.open(sys.argv[1], os.O_RDONLY | host_os.O_DIRECTORY)\n"
+            "with host_os.folder_lock(fd):\n print('held', flush=True)\n sys.stdin.read()\n", self.src)
+        self.addCleanup(holder.communicate, timeout=10)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
         for name, args in (("workspace_write", {"path": "src/main.py", "content": "x", "expected_sha256": digest}),
                            ("workspace_edit", {"path": "src/main.py", "old_text": "45", "new_text": "46"}),
                            ("workspace_mkdir", {"path": "src/inner"}),
@@ -461,8 +486,8 @@ class WorkspaceTests(TestCase):
         self.assertEqual(self.read("t1/pkg/a/b/c/d/e/f/g/h/i/x.md")["content"], "deep")
 
     def test_a_search_skips_a_file_that_does_not_fit_and_goes_on(self):
-        (self.root / "fixtures.json").write_text("a\n" * 346000)
-        (self.root / "notes.md").write_text("b\n" * 214000)
+        (self.root / "fixtures.json").write_text("a\n" * 346000, newline="")
+        (self.root / "notes.md").write_text("b\n" * 214000, newline="")
         found = self.ro.call("workspace_search", {"query": "print("})
         self.assertEqual((found["matches"], found["truncated"]),
                          ([{"path": "src/main.py", "line": 2, "snippet": "print(45)"}], True))

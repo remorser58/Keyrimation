@@ -13,6 +13,7 @@ import threading
 import unittest
 from unittest import mock
 
+import host_os
 import browser_bridge as bb
 from browser_bridge import BrowserBridge, BrowserError, BrowserTarget, provider_url
 from browser_queue import BrowserRunner, binding
@@ -85,8 +86,11 @@ if sys.argv[1:4] == ["mcp", "--profile", {UUID1!r}]:
 """,
             encoding="utf-8",
         )
-        os.chmod(aside_bin, 0o755)
-        return str(aside_bin)
+        name, content = host_os.launcher("aside-test", sys.executable, str(aside_bin))
+        command = script_dir / name
+        command.write_bytes(content)
+        command.chmod(0o755)
+        return str(command)
 
 
 def _ws_read_client_frame(sock):

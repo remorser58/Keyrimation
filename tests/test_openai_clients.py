@@ -6,6 +6,8 @@ import tempfile
 import threading
 import unittest
 
+import host_os
+
 from ledger import Ledger
 from server import Endpoint, keys
 
@@ -17,7 +19,8 @@ class KeylessChatTests(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.home = Path(td.name).resolve()
+        self.home = Path(td.name).resolve() / "state"
+        host_os.private_directory(self.home)
         self.auth = keys(self.home, True)
         self.db = Ledger(self.home / "jobs.sqlite3", create=True)
         self.srv = Endpoint(0, self.db, {"owner": self.auth["owner"]}, True, chat_wait=0, keyless=True)

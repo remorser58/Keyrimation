@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 
+import host_os
 import client
 from ledger import Ledger
 from server import Endpoint, keys
@@ -18,10 +19,10 @@ class LocalMCPTests(unittest.TestCase):
         self.addCleanup(td.cleanup)
         self.root = Path(td.name).resolve()
         self.home = self.root / "home"
-        self.home.mkdir(mode=0o700)
+        host_os.private_directory(self.home)
         self.project = self.root / "project"
         self.project.mkdir()
-        (self.project / "memo.txt").write_text("초기 내용\n", encoding="utf-8")
+        (self.project / "memo.txt").write_text("초기 내용\n", encoding="utf-8", newline="")
         self.auth = keys(self.home, True)
         self.ws = Workspace(str(self.project), allow_write=True)
         self.addCleanup(self.ws.close)

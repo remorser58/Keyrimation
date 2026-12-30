@@ -18,6 +18,7 @@ import client
 import config
 import omp_profile
 import server
+import targets
 from ledger import is_device_transport
 
 
@@ -42,8 +43,8 @@ def cli():
     p.add_argument("--open", action="store_true", help="실행 시 공식 Keyring 페이지를 브라우저에서 엽니다.")
     p.add_argument("--omp-profile", action="store_true",
                    help="server.py omp-profile build로 만든 OMP 프로필을 작업마다 함께 전달합니다.")
-    p.add_argument("--port", type=int, default=os.getenv(ENV + "_PORT", str(PORT)))
-    p.add_argument("--worker-port", type=int, default=os.getenv(ENV + "_WORKER_PORT", str(PORT + 1)))
+    p.add_argument("--port", type=int, default=os.getenv(ENV + "_PORT"))
+    p.add_argument("--worker-port", type=int, default=os.getenv(ENV + "_WORKER_PORT"))
     p.add_argument("--host", type=str.lower, help="이미 운영 중인 HTTPS 프록시의 DNS 이름")
     p.add_argument("--device-transport", choices=("macos", "droid", "aside", "cdp"))
     p.add_argument("--app-path")
@@ -55,6 +56,13 @@ def cli():
     p.add_argument("--cdp-port", type=int)
     p.add_argument("--browser-url")
     a = p.parse_args()
+    a.home = Path(os.getenv(ENV + "_HOME") or server.DEFAULT_HOME).expanduser().absolute()
+    if a.port is None or a.worker_port is None and not a.check:
+        saved = api_product.read_config(a.home)
+        if a.port is None:
+            a.port = saved.get("port", PORT)
+        if a.worker_port is None:
+            a.worker_port = saved.get("worker_port", PORT + 1)
     if a.open and (a.check or a.prepare):
         p.error("--open은 서버를 시작할 때만 사용하세요.")
     if not 1 <= a.port <= 65535:
@@ -223,9 +231,9 @@ def main():
         check()
         return
     os.umask(0o077)
-    home = Path(os.getenv(ENV + "_HOME") or server.DEFAULT_HOME).expanduser().absolute()
+    home = args.home
+    targets.check_backend(args.device_transport)
     if args.host:
-        import targets
         targets.check_worker_host(args.host, args.device_transport or api_product.read_config(home).get("backend"))
     first_setup = prepare(home, args.host, args.omp_profile)
     print("OMP 설정 조각", home / "omp.json")

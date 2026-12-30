@@ -425,6 +425,7 @@ def start_menu(current, config, args):
         if config["backend"] == "mirroring":
             config.update(backend="macos", app_path=str(MIRRORING_APP))
     if config["backend"] == "macos":
+        targets.check_backend(config["backend"])
         path = discover_macos_app(config.get("app_path"))
         if not path:
             raise SystemExit("Keyring.app을 찾지 못했습니다. --app-path로 설치 경로를 지정하세요.")
@@ -501,10 +502,10 @@ def diagnose(home, config):
                 if target.aside_profile not in connected:
                     issues.append(f"[{target.account}] {SESSION_HELP['aside_profile_disconnected']}")
     elif backend == "cdp":
-        for target in devices:
-            if not cdp_listing((target.cdp_port,)):
-                issues.append(f"[{target.account}] 127.0.0.1:{target.cdp_port} CDP 연결을 확인하세요.")
-        if issues and (browser := host_os.find_chromium()):
+        offline = [target for target in devices if not cdp_listing((target.cdp_port,))]
+        for target in offline:
+            issues.append(f"[{target.account}] 127.0.0.1:{target.cdp_port} CDP 연결을 확인하세요.")
+        if offline and (browser := host_os.find_chromium()):
             issues.append(f"설치된 브라우저의 디버깅 포트를 확인하세요. {browser}")
     if (home / CONFIG_NAME).is_file():
         import server
@@ -731,8 +732,9 @@ def run(argv=None):
         config["account_cap"] = args.account_cap
     targets.select_default(config, args)
     if args.workspace is not None:
-        if not Path(args.workspace).is_absolute() or not Path(args.workspace).is_dir():
-            parser.error("Choose an existing absolute workspace directory.")
+        root = Path(args.workspace)
+        if not root.is_absolute() or not root.is_dir() or not host_os.plain(root):
+            parser.error("Choose an existing absolute workspace directory without links.")
         if current.get("workspace") != args.workspace:
             config.pop("allow_write", None)
             config.pop("allow_exec", None)

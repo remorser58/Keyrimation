@@ -208,6 +208,10 @@ def worker_account(label):
 
 
 def keys(home, create=False):
+    try:
+        private_state.directory(home)
+    except (OSError, host_os.NotPrivate) as exc:
+        raise SystemExit(str(exc)) from None
     named = sorted(p.stem for p in home.glob("account.*.key"))
     if len(named) >= MAX_ACCOUNTS or any(not valid_account(worker_account(n))
                                          or worker_account(n) == DEFAULT_ACCOUNT for n in named):
@@ -814,6 +818,7 @@ def main():
     args = parser.parse_args()
     home = Path(os.getenv("KEYRIMATION_HOME") or DEFAULT_HOME).expanduser().absolute()
     if args.command == "serve":
+        targets.check_backend(args.device_transport)
         targets.check_worker_host(args.public_host, args.device_transport)
     private(home)
     if args.command == "init":

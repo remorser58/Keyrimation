@@ -14,6 +14,11 @@ BROWSERS = ("aside", "cdp")
 NATIVE_FIELDS = ("app_path", "adb_serial", "droidpod_url", "droidpod_key_file")
 
 
+def check_backend(kind: str | None) -> None:
+    if kind == "macos" and sys.platform != "darwin":
+        raise SystemExit("Keyring.app and iPhone Mirroring require macOS. Use Android, Aside, CDP or a connector.")
+
+
 def check_worker_host(host: str | None, backend: str | None) -> None:
     if host and backend not in (None, "connector"):
         raise SystemExit("원격 작업자 도메인은 connector 전용입니다. 도메인을 빼거나 별도 --home에서 connector를 설정하세요.")
@@ -67,8 +72,6 @@ def _device(kind: str, name: str, entry: dict) -> DeviceTarget:
         if field in entry and (not isinstance(entry[field], str) or not entry[field].strip()):
             raise SystemExit(f"[{name}] {field} 설정을 확인하세요.")
     if kind == "macos":
-        if sys.platform != "darwin":
-            raise SystemExit("Keyring.app and iPhone Mirroring require macOS. Use Android, Aside, CDP or a connector.")
         path = entry.get("app_path", DEFAULT_MACOS_APP)
         if name != DEFAULT_ACCOUNT and "app_path" not in entry:
             raise SystemExit(f"[{name}] --app-path에 별도 제어 대상을 지정하세요.")
@@ -103,6 +106,7 @@ def _identity(target: DeviceTarget | BrowserTarget) -> tuple:
 def resolve(config: dict) -> list[DeviceTarget | BrowserTarget]:
     """Account names cannot make a shared tab, port or device independent."""
     kind = config["backend"]
+    check_backend(kind)
     if kind == "connector":
         return []
     group = "browser_accounts" if kind in BROWSERS else "device_accounts"

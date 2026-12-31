@@ -7,6 +7,8 @@ description: Use Keyrimation (`keyring` / `keyring2cli.py`) for Keyring AI queri
 
 Agent-native CLI wrapper around the local `Keyrimation` owner HTTP API (`http://127.0.0.1:8093`, key `~/.keyrimation/owner.key`).
 
+On Windows use `python` and add `$HOME\.local\bin` to your PATH to call `keyring.cmd`. See the [PowerShell setup](../../../README.md#native-windows-setup).
+
 ## Commands
 
 ```sh

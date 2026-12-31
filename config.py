@@ -6,18 +6,20 @@ from pathlib import Path
 import re
 import sys
 
+import api_product
+import host_os
 from ledger import VERSION
 import omp_profile
 from worker import catalog, GUIDE
 
 
 def omp():
-    home = Path(os.getenv("KEYRIMATION_HOME") or "~/.keyrimation").expanduser().resolve()
+    home = Path(os.getenv("KEYRIMATION_HOME") or "~/.keyrimation").expanduser().absolute()
     return {"mcpServers": {"keyrimation": {
         "command": sys.executable,
         "args": ["-B", str(Path(__file__).resolve().with_name("client.py")), "mcp"],
         "env": {"KEYRIMATION_HOME": str(home),
-                "KEYRIMATION_PORT": os.getenv("KEYRIMATION_PORT", "8093")},
+                "KEYRIMATION_PORT": api_product.owner_port(home)},
     }}}
 
 
@@ -83,6 +85,7 @@ def connector(host, workspace="none", skills=False):
 
 
 if __name__ == "__main__":
+    host_os.utf8_streams()
     ap = argparse.ArgumentParser()
     commands = ap.add_subparsers(dest="target", required=True)
     commands.add_parser("omp")

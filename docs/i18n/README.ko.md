@@ -2,7 +2,7 @@
 
 [English](../../README.md) · **한국어** | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-**킬동화(Keyrimation)**는 [키링(Keyring)](https://keyringapp.ai/)을 로컬 OpenAI 호환 API와 MCP 서버로 연결합니다. [keyring2cli.py](../skills/keyring-cli/SKILL.md)로 터미널에서 질문하거나 파일과 표준 입력을 함께 보낼 수 있습니다. 젤리 사용은 기본적으로 차단합니다. macOS와 Linux에서 Python 3.10 이상으로 실행하며 외부 Python 패키지가 필요 없습니다.
+**킬동화(Keyrimation)**는 [키링(Keyring)](https://keyringapp.ai/)을 로컬 OpenAI 호환 API와 MCP 서버로 연결합니다. [keyring2cli.py](../skills/keyring-cli/SKILL.md)로 터미널에서 질문하거나 파일과 표준 입력을 함께 보낼 수 있습니다. 젤리 사용은 기본적으로 차단합니다. Windows, macOS, Linux에서 Python 3.10 이상으로 실행하며 외부 Python 패키지가 필요 없습니다.
 
 이 프로젝트는 [MIT 라이선스](../../LICENSE)로 배포됩니다. 관련 형제 저장소:
 - [Bot Hub (`bothub`)](https://github.com/remorser58/bothub): 여러 2API 제공자와 봇을 하나의 로컬 작업 큐 및 공유 스레드로 통합하는 오케스트레이터
@@ -11,6 +11,8 @@
 - [Duetomation · Duet2api (듓동화)](https://github.com/remorser58/Duetomation): Claude Duet 로컬 API 및 MCP 브릿지
 
 ---
+
+Windows에서는 [PowerShell 설치 예시](../../README.md#native-windows-setup)를 참고하세요. `python3` 대신 `python`을 사용하며, `install-cli`는 `keyring.cmd`를 만듭니다. 앱 직접 제어, iPhone 미러링, `workspace_exec` 명령 실행은 macOS 전용입니다.
 
 ## 1. 연결 방식과 준비 조건
 
@@ -28,7 +30,7 @@
 | `aside` | Aside Browser (`keyringapp.ai`) | `aside mcp --profile <UUID>` stdio JSON-RPC | 이미 로그인된 Aside 프로필에 전용 탭 1개 연결 |
 | `cdp` | Chrome / Chromium (`keyringapp.ai`) | `127.0.0.1:<cdp-port>` HTTP + RFC 6455 WebSocket | 이미 열린 Chrome 디버깅 세션 직접 제어 |
 | `macos` | macOS `Keyring.app` / iPhone 미러링 | `osascript` JXA stdin 파이프 (Accessibility) | 명령 인자(argv)로 프롬프트를 노출하지 않음 |
-| `connector` | 원격 워커 / OMP / CLI | HTTP/1.1 & MCP 장기 폴링 (`wait=0..25`) | `--workspace` 파일 편집 및 `sandbox-exec` 지원 |
+| `connector` | 원격 워커 / OMP / CLI | HTTP/1.1 & MCP 장기 폴링 (`wait=0..25`) | `--workspace` 파일 편집 지원, `sandbox-exec`는 macOS 전용 |
 
 ---
 
@@ -93,7 +95,7 @@ python3 -B keyring2api.py serve
 |---|---|
 | Base URL | `http://127.0.0.1:8093/v1` |
 | 모델 ID | `keyring2api` 또는 `keyrimation` |
-| 인증 키 파일 | `~/.keyrimation/owner.key` (`0600`) |
+| 인증 키 파일 | `~/.keyrimation/owner.key` (Windows 소유자 전용 ACL, POSIX `0600`) |
 | Chat Completions | `POST /v1/chat/completions` (`stream=true`, `--keyless-chat`) |
 | Responses API | `POST /v1/responses`, `GET /v1/responses/{id}`, `POST .../cancel` |
 | 준비 상태 | `GET /v1/readiness` (`python3 -B keyring2api.py status`, `keyring_jelly_policy` 포함) |

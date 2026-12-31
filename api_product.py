@@ -5,14 +5,14 @@ import http.client
 import json
 import os
 from pathlib import Path
-import shlex
 import socket
-import stat
 import subprocess
 import sys
-import tempfile
 
+import host_os
+import private_state
 import targets
+from browser_bridge import DEFAULT_CDP_PORT
 from ledger import DEFAULT_ACCOUNT, MAX_ACCOUNTS, MODELS, VERSION, is_device_transport, require, valid_account
 
 MODEL = MODELS[0]
@@ -29,11 +29,11 @@ SESSION_HELP = {
     "browser_draft_present": "선택한 채팅의 작성 중인 내용을 저장하거나 지운 뒤 다시 확인하세요.",
     "connector_requires_worker": "커넥터에서 작업 예약을 시작한 뒤 status를 다시 확인하세요.",
     "adb_unicode_input_required": "대상 기기에서 ADB Keyboard를 선택하거나 DroidPod를 사용하세요.",
-    "aside_missing": "Aside CLI를 찾을 수 없습니다. Aside를 설치하거나 PATH 또는 ~/.local/bin/aside를 확인하세요.",
+    "aside_missing": "Aside CLI를 찾을 수 없습니다. Aside를 설치하거나 PATH와 Aside CLI 설치 경로를 확인하세요.",
     "aside_unavailable": "Aside에 연결할 수 없습니다. Aside 앱을 실행한 뒤 다시 시작하세요.",
     "aside_profile_disconnected": "Aside에서 선택한 프로필 창을 연 뒤 다시 시작하세요.",
     "aside_tab_unavailable": "Aside 프로필 ID를 aside host profiles로 확인한 뒤 다시 시작하세요.",
-    "cdp_unavailable": "Chrome/Chromium을 --remote-debugging-port=9222로 실행한 뒤 다시 시작하세요.",
+    "cdp_unavailable": "Chrome, Chromium 또는 Edge를 선택한 디버깅 포트로 실행한 뒤 다시 시작하세요.",
     "chrome_profile_refused": "Default 또는 Profile N 형식의 Chrome 프로필 디렉터리를 지정하세요.",
     "action_approval_required": "결제·젤리 구매·예약·해지·전화 승인 프롬프트는 직접 확인한 뒤 진행하세요.",
 }
@@ -164,7 +164,8 @@ def discover_adb_devices():
     if not adb:
         return []
     try:
-        res = subprocess.run([adb, "devices", "-l"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        res = subprocess.run([adb, "devices", "-l"], stdin=subprocess.DEVNULL, capture_output=True,
+                             encoding="utf-8", timeout=5, **host_os.OWN_SESSION)
         if res.returncode != 0:
             return []
         rows = []
@@ -173,7 +174,7 @@ def discover_adb_devices():
             if len(parts) >= 2 and parts[1] == "device" and DEVICE_SERIAL.fullmatch(parts[0]):
                 rows.append((parts[0], " ".join(parts[2:])[:60] or parts[0]))
         return rows
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return []
 
 
@@ -198,7 +199,7 @@ def aside_listing():
         return []
     try:
         answer = subprocess.run([command, "host", "profiles", "--json"], stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, encoding="utf-8", timeout=20, **host_os.OWN_SESSION)
         rows = json.loads(answer.stdout).get("profiles", []) if answer.returncode == 0 else []
         return [
             (row["profileId"], str(row.get("label") or row["profileId"][:8])[:60], row.get("connected") is True)
@@ -209,7 +210,7 @@ def aside_listing():
         return []
 
 
-def cdp_listing(ports=(9222, 9223)):
+def cdp_listing(ports=(DEFAULT_CDP_PORT, DEFAULT_CDP_PORT + 1)):
     """Discover local loopback CDP endpoints on standard debugging ports as [(port, summary)]."""
     found = []
     for port in ports:
@@ -255,17 +256,16 @@ def choose_session(config: dict) -> str:
 
 def read_config(home):
     path = home / CONFIG_NAME
-    if not path.exists():
+    if not os.path.lexists(home):
         return {}
-    st = path.lstat()
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
-        raise SystemExit("The 2api settings must be a private regular file (0600).")
-    if st.st_size > 8192:
-        raise SystemExit("Invalid 2api settings size.")
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise SystemExit("Cannot read 2api settings. Restore the original settings file.") from None
+        private_state.directory(home)
+        raw, _ = host_os.read_private(path, 8192)
+        value = json.loads(raw.decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, host_os.NotPrivate) as exc:
+        raise SystemExit(f"Cannot read private 2api settings. {exc}") from None
     allowed_fields = {
         "schema", "provider", "backend", "port", "worker_port", "chat_wait", "dispatch_cap", "account_cap",
         "app_path", "adb_serial", "droidpod_url", "droidpod_key_file", "device_accounts",
@@ -279,6 +279,21 @@ def read_config(home):
     validate_options(value)
     session_profiles(value)
     return value
+
+
+def owner_port(home):
+    port = os.getenv(MODEL.upper() + "_PORT")
+    if port is not None:
+        return port
+    return str(read_config(home).get("port", DEFAULT_PORT))
+
+
+def listener_ports(args, config):
+    """Keep foreground servers and bootstrap clients on the same configured ports."""
+    if args.port is None:
+        args.port = config.get("port", DEFAULT_PORT)
+    if args.worker_port is None:
+        args.worker_port = config.get("worker_port", DEFAULT_PORT + 1)
 
 
 def validate_options(config):
@@ -314,21 +329,7 @@ def write_config(home, value):
     encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
     if len(encoded.encode("utf-8")) > 8192:
         raise SystemExit("Invalid 2api settings size.")
-    fd, filename = tempfile.mkstemp(prefix=".api-product-", dir=home)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write(encoded)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(filename, home / CONFIG_NAME)
-        directory = os.open(home, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        if os.path.exists(filename):
-            os.unlink(filename)
+    private_state.replace(home / CONFIG_NAME, encoded.encode("utf-8"))
 
 
 def initialize(home):
@@ -364,7 +365,7 @@ def connection_info(home, config):
             print("CDP는 디버깅 포트로 연결합니다. 프로필 이름은 계정 확인을 보장하지 않습니다.")
         if attached:
             print("브라우저   " + ", ".join(f"{k}={v[0]}:{v[1][:12]}" for k, v in attached.items()))
-    print(f"계정 관리  python3 {ALIAS}.py manage --home {shlex.quote(str(home))}", flush=True)
+    print("계정 관리 ", host_os.command(ALIAS + ".py", "manage", "--home", str(home)), flush=True)
 
 
 def nudge_star_once(first_setup):
@@ -391,12 +392,12 @@ def select_ports(config):
     """Inspect both TCP ports together without touching external services."""
     with socket.socket() as owner, socket.socket() as worker:
         for key, sock in (("port", owner), ("worker_port", worker)):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            host_os.exclusive_port(sock)
             port = config[key]
             try:
                 sock.bind(("127.0.0.1", port))
             except OSError as exc:
-                if exc.errno != errno.EADDRINUSE:
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
                     raise SystemExit(f"포트 {port}을 열 수 없습니다. {exc.strerror}") from None
                 sock.bind(("127.0.0.1", 0))
                 free = sock.getsockname()[1]
@@ -423,7 +424,7 @@ def start_menu(current, config, args):
         if sys.platform == "darwin" and not app:
             opts.append(("macos", "Keyring 앱 설치 경로 확인"))
         from device_bridge import MIRRORING_APP
-        if Path(MIRRORING_APP).is_dir():
+        if sys.platform == "darwin" and Path(MIRRORING_APP).is_dir():
             opts.append(("mirroring", "iPhone 미러링으로 Keyring 연결 (실험 기능)"))
         if args.url:
             opts.extend([("aside", "대화 URL로 Aside 연결 (실험 기능)"),
@@ -432,6 +433,7 @@ def start_menu(current, config, args):
         if config["backend"] == "mirroring":
             config.update(backend="macos", app_path=str(MIRRORING_APP))
     if config["backend"] == "macos":
+        targets.check_backend(config["backend"])
         path = discover_macos_app(config.get("app_path"))
         if not path:
             raise SystemExit("Keyring.app을 찾지 못했습니다. --app-path로 설치 경로를 지정하세요.")
@@ -455,7 +457,8 @@ def read_status(home):
     try:
         port, key = client.owner_config()
     except client.ClientError:
-        raise SystemExit(f"소유자 키를 읽을 수 없습니다. python3 {ALIAS}.py doctor --home {shlex.quote(str(home))}로 확인하세요.") from None
+        command = host_os.command(ALIAS + ".py", "doctor", "--home", str(home))
+        raise SystemExit(f"소유자 키를 읽을 수 없습니다. {command}로 확인하세요.") from None
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("GET", "/v1/readiness", headers={"Authorization": "Bearer " + key})
@@ -475,7 +478,7 @@ def read_status(home):
 
 def diagnose(home, config):
     from browser_bridge import aside_command
-    from device_bridge import adb_path, macos_app_exists, osascript_path
+    from device_bridge import DeviceError, _read_secret, adb_path, macos_app_exists, osascript_path
     connection_info(home, config)
     issues = []
     if not (home / CONFIG_NAME).is_file():
@@ -483,7 +486,7 @@ def diagnose(home, config):
     devices = targets.resolve(config)
     backend = config["backend"]
     if backend == "macos":
-        if sys.platform != "darwin" or not osascript_path():
+        if not osascript_path():
             issues.append("macOS 손쉬운 사용(osascript) 환경이 필요합니다.")
         for target in devices:
             if not macos_app_exists(target.app_path):
@@ -492,8 +495,10 @@ def diagnose(home, config):
         serials = {serial for serial, _ in discover_adb_devices()} if any(d.adb_serial for d in devices) else set()
         for target in devices:
             if target.droidpod_url:
-                if not Path(target.droidpod_key_file).is_file():
-                    issues.append(f"[{target.account}] DroidPod 키 파일 경로와 권한(0600)을 확인하세요.")
+                try:
+                    _read_secret(target.droidpod_key_file)
+                except DeviceError:
+                    issues.append(f"[{target.account}] DroidPod 키 파일 경로와 소유자 전용 권한을 확인하세요.")
             elif not adb_path() or target.adb_serial not in serials:
                 issues.append(f"[{target.account}] adb devices에서 선택한 기기의 연결과 USB 디버깅 승인을 확인하세요.")
     elif backend == "aside":
@@ -505,17 +510,21 @@ def diagnose(home, config):
                 if target.aside_profile not in connected:
                     issues.append(f"[{target.account}] {SESSION_HELP['aside_profile_disconnected']}")
     elif backend == "cdp":
-        for target in devices:
-            if not cdp_listing((target.cdp_port,)):
-                issues.append(f"[{target.account}] 127.0.0.1:{target.cdp_port} CDP 연결을 확인하세요.")
+        offline = [target for target in devices if not cdp_listing((target.cdp_port,))]
+        for target in offline:
+            issues.append(f"[{target.account}] 127.0.0.1:{target.cdp_port} CDP 연결을 확인하세요.")
+        if offline and (browser := host_os.find_chromium()):
+            issues.append(f"설치된 브라우저의 디버깅 포트를 확인하세요. {browser}")
     if (home / CONFIG_NAME).is_file():
         import server
         try:
             server.keys(home)
         except SystemExit as exc:
             issues.append(str(exc))
-        if not (home / "jobs.sqlite3").is_file():
-            issues.append("작업 원장이 없습니다.")
+        try:
+            host_os.check_private(home / "jobs.sqlite3")
+        except (OSError, host_os.NotPrivate):
+            issues.append("작업 원장과 소유자 전용 권한을 확인하세요.")
     if issues:
         for issue in issues:
             print("- " + issue)
@@ -576,13 +585,17 @@ def run_server(argv):
 
 
 def main(argv=None):
+    host_os.utf8_streams()
     try:
         return run(argv)
     except (EOFError, KeyboardInterrupt):
         print("\n종료했습니다.")
+    except (host_os.NotPrivate, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from None
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
-            raise SystemExit(f"포트가 사용 중입니다. python3 {ALIAS}.py start로 다른 포트를 선택하세요.") from None
+            command = host_os.command(ALIAS + ".py", "start")
+            raise SystemExit(f"포트가 사용 중입니다. {command}로 다른 포트를 선택하세요.") from None
         raise SystemExit(f"{PRODUCT} 실행 실패. {exc.strerror or exc}") from None
 
 
@@ -602,10 +615,10 @@ def run(argv=None):
     parser.add_argument("--app-path", help="macOS Keyring.app / Mirroring path (default /Applications/Keyring.app).")
     parser.add_argument("--adb-serial", help="Android ADB device serial for --backend droid.")
     parser.add_argument("--droidpod-url", help="DroidPod Remote MCP URL for --backend droid.")
-    parser.add_argument("--droidpod-key-file", help="Private 0600 key file for DroidPod MCP.")
+    parser.add_argument("--droidpod-key-file", help="Owner-only key file for DroidPod MCP.")
     parser.add_argument("--aside-profile", help="Aside Browser profile UUID for --backend aside.")
     parser.add_argument("--chrome-profile", help="Chrome profile directory (Default, Profile 1, ...) for --backend cdp.")
-    parser.add_argument("--cdp-port", type=int, help="Loopback Chrome DevTools port for --backend cdp (default 9222).")
+    parser.add_argument("--cdp-port", type=int, help=f"Loopback DevTools port (default {DEFAULT_CDP_PORT}).")
     parser.add_argument("--url", help="Target https://keyringapp.ai/ URL for browser modes.")
     parser.add_argument("--workspace", help="Absolute project folder for local MCP manipulation or connector workers.")
     parser.add_argument("--allow-write", action="store_true")
@@ -628,12 +641,10 @@ def run(argv=None):
         import client
         if args.home:
             os.environ[MODEL.upper() + "_HOME"] = str(args.home.expanduser().absolute())
-        if args.port:
+        if args.port is not None:
             os.environ[MODEL.upper() + "_PORT"] = str(args.port)
         client.serve(sys.stdin.buffer, sys.stdout.buffer)
         return
-    if os.name != "posix":
-        parser.error("Keyrimation supports macOS and Linux.")
     if args.aside_profile is not None and not ASIDE_PROFILE.fullmatch(args.aside_profile):
         parser.error("Pass a valid Aside UUID to --aside-profile.")
     if args.chrome_profile is not None and not CHROME_PROFILE.fullmatch(args.chrome_profile):
@@ -729,8 +740,12 @@ def run(argv=None):
         config["account_cap"] = args.account_cap
     targets.select_default(config, args)
     if args.workspace is not None:
-        if not Path(args.workspace).is_absolute() or not Path(args.workspace).is_dir():
-            parser.error("Choose an existing absolute workspace directory.")
+        server.check_workspace_path(parser, args.workspace, home)
+        if args.command == "setup" or guided:
+            try:
+                server.Workspace(args.workspace)
+            except ValueError as exc:
+                parser.error(server.workspace.REASONS.get(str(exc), str(exc)))
         if current.get("workspace") != args.workspace:
             config.pop("allow_write", None)
             config.pop("allow_exec", None)
@@ -743,6 +758,8 @@ def run(argv=None):
         parser.error("--allow-write and --allow-exec require --workspace.")
     if args.allow_exec and not config.get("allow_write"):
         parser.error("--allow-exec requires --allow-write.")
+    if config.get("allow_exec") and not args.no_workspace and sys.platform != "darwin":
+        parser.error("--allow-exec requires macOS sandbox-exec.")
     validate_options(config)
     session_profiles(config)
     if args.command == "doctor":

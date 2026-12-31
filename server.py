@@ -8,14 +8,14 @@ import os
 from pathlib import Path
 import re
 import secrets
-import signal
 import socket
 from socketserver import TCPServer
-import stat
 import sys
 import threading
 import time
 
+import host_os
+import private_state
 import chat
 import api_product
 import local_mcp
@@ -84,16 +84,16 @@ HINTS = {
     "unknown_browser_transport": "Use aside or cdp browser transport.",
     "browser_url_refused": "Pass an HTTPS keyringapp.ai URL without credentials or fragments.",
     "aside_profile_refused": "Pass an Aside profile UUID from `aside host profiles`.",
-    "aside_missing": "Install Aside Browser CLI (`aside`) or ensure it is on PATH or ~/.local/bin/aside.",
+    "aside_missing": "Install the Aside CLI or put it on PATH.",
     "aside_unavailable": "Open Aside Browser and ensure `aside mcp --profile <uuid>` is reachable.",
     "aside_protocol_error": "Aside Browser MCP returned an unexpected protocol response.",
     "aside_profile_disconnected": "Open the selected Aside Browser profile window first.",
     "aside_tab_unavailable": "Open Aside Browser and verify the profile ID with `aside host profiles`.",
     "chrome_profile_refused": "Pass a Google Chrome profile folder name such as Default or Profile 1.",
     "invalid_cdp_port": "Pass a Chrome DevTools port between 1 and 65535.",
-    "cdp_unavailable": "Start Google Chrome/Chromium with --remote-debugging-port=9222 on 127.0.0.1.",
+    "cdp_unavailable": "Start Chrome, Chromium or Edge on the configured loopback debugging port.",
     "cdp_protocol_error": "The loopback CDP debugger returned an invalid WebSocket/protocol frame.",
-    "browser_directory_refused": "Ensure the private browser state directory belongs to you with permissions 0700.",
+    "browser_directory_refused": "Choose an owner-only browser state directory without links.",
     "browser_disconnected": "The attached browser tab closed or disconnected. Reopen or restart.",
     "browser_page_changed": "The attached Keyring browser page reloaded unexpectedly during inspection.",
     "browser_timeout": "Timed out communicating with the attached browser session.",
@@ -104,7 +104,7 @@ HINTS = {
     "browser_receipt_invalid": "Stop the server and reconcile the last browser turn with the saved receipt before resuming.",
     "adb_unicode_input_required": "Select ADB Keyboard (com.android.adbkeyboard/.AdbIME) on the intended device or configure DroidPod.",
     "browser_provider_busy": "Keyring Web is currently generating a reply. Try again shortly.",
-    "device_directory_refused": "Ensure the private state folder belongs to you with permissions 0700.",
+    "device_directory_refused": "Choose an owner-only device state directory without links.",
     "device_app_not_installed": "Install Keyring.app on macOS or configure --backend droid with adb/DroidPod.",
     "device_app_not_running": "Open Keyring on the target device first or run open_app.",
     "device_composer_unavailable": "Navigate to a Keyring chat input screen and dismiss any blocking dialog.",
@@ -117,11 +117,11 @@ HINTS = {
     "macos_automation_unsupported": "macOS UI automation requires macOS and /usr/bin/osascript.",
     "macos_accessibility_denied": "Enable Accessibility permission for your terminal in System Settings > Privacy & Security.",
     "macos_automation_denied": "Allow System Events automation in System Settings > Privacy & Security.",
-    "adb_missing": "Install Android platform-tools (adb) on PATH or configure --droidpod-url.",
+    "adb_missing": "Put Android platform-tools on PATH, set ANDROID_HOME or configure --droidpod-url.",
     "adb_unavailable": "Ensure USB debugging is enabled and `adb get-state` returns `device`.",
     "invalid_device_serial": "Pass a valid Android ADB serial without special shell characters.",
-    "droidpod_not_configured": "Pass both --droidpod-url and a private 0600 --droidpod-key-file.",
-    "droidpod_key_invalid": "Use a valid 0600 private key file inside a 0700 directory for DroidPod.",
+    "droidpod_not_configured": "Pass both --droidpod-url and an owner-only --droidpod-key-file.",
+    "droidpod_key_invalid": "Use an owner-only key file inside a private directory for DroidPod.",
     "droidpod_unauthorized": "Check the DroidPod Bearer token in --droidpod-key-file.",
     "droidpod_unavailable": "Could not reach the DroidPod Remote MCP server.",
     "action_approval_required": "Keyring is waiting for human confirmation of a payment, Jelly purchase, order, booking or call.",
@@ -188,16 +188,19 @@ def failure(job):
 
 
 def private(home):
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    st = home.lstat()
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        raise SystemExit("Use an owner-only directory with permissions 0700.")
+    try:
+        private_state.directory(home, create=True)
+    except (OSError, host_os.NotPrivate) as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def create_key(path):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = host_os.create_private(path)
     with os.fdopen(fd, "w", encoding="ascii") as stream:
         stream.write(secrets.token_urlsafe(32) + "\n")
+        stream.flush()
+        os.fsync(fd)
+    host_os.sync_folder(path.parent)
 
 
 def worker_account(label):
@@ -205,6 +208,10 @@ def worker_account(label):
 
 
 def keys(home, create=False):
+    try:
+        private_state.directory(home)
+    except (OSError, host_os.NotPrivate) as exc:
+        raise SystemExit(str(exc)) from None
     named = sorted(p.stem for p in home.glob("account.*.key"))
     if len(named) >= MAX_ACCOUNTS or any(not valid_account(worker_account(n))
                                          or worker_account(n) == DEFAULT_ACCOUNT for n in named):
@@ -217,17 +224,12 @@ def keys(home, create=False):
         if create and name in KEYS and not os.path.lexists(path):
             create_key(path)
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, encoding="ascii") as stream:
-                st = os.fstat(fd)
-                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
-                        or st.st_nlink != 1 or st.st_size > 256):
-                    raise SystemExit("Each key must be a private regular file with permissions 0600.")
-                key = stream.read(257).strip()
+            raw, _ = host_os.read_private(path, 256)
+            key = raw.decode("ascii").strip()
         except FileNotFoundError:
             raise SystemExit("Missing key. Run server.py init for first use, or restore the key.") from None
-        except (OSError, UnicodeError):
-            raise SystemExit("Cannot read the private key file.") from None
+        except (OSError, UnicodeError, host_os.NotPrivate):
+            raise SystemExit("Cannot read the private key file. Check ownership and permissions.") from None
         if not re.fullmatch(r"[a-zA-Z0-9_-]{40,128}", key) or key in result.values():
             raise SystemExit("Invalid or repeated key.")
         result[name] = key
@@ -251,6 +253,7 @@ def account_key(home, account, remove=False):
             raise SystemExit("Finish or cancel jobs bound to this account, or restore its original key.")
         if remove:
             path.unlink()
+            host_os.sync_folder(home)
         else:
             create_key(path)
         return path
@@ -258,22 +261,16 @@ def account_key(home, account, remove=False):
 
 @contextmanager
 def instance(home):
-    import fcntl
     try:
-        fd = os.open(home / "server.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    except OSError:
+        private_state.directory(home)
+        lock = host_os.Lock(home / "server.lock")
+    except BlockingIOError:
+        raise SystemExit("A server already owns this directory.") from None
+    except (OSError, host_os.NotPrivate):
         raise SystemExit("Cannot open the private server lock. Check server.lock and its owner.") from None
-    with os.fdopen(fd, "wb") as lock:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size:
+    with lock:
+        if os.fstat(lock.fileno()).st_size:
             raise SystemExit("Use an empty, private server.lock file owned by this account.")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("A server already owns this directory.") from None
-        # Earlier setup commands created this empty file with the caller's umask.
-        if stat.S_IMODE(info.st_mode) != 0o600:
-            os.fchmod(fd, 0o600)
         yield
 
 
@@ -319,6 +316,7 @@ def connection_status(store):
 
 
 class Endpoint(ThreadingHTTPServer):
+    allow_reuse_address = False
     request_queue_size = 32
     daemon_threads = True
     keepalive = 15
@@ -334,6 +332,7 @@ class Endpoint(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
 
     def server_bind(self):
+        host_os.exclusive_port(self.socket)
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
@@ -750,7 +749,7 @@ def run(args, home):
             print(f"OMP profile {info['preset']} {info['sha256'][:12]}, {info['skills']} skills", flush=True)
         print(f"Owner 127.0.0.1:{owner.server_port}    Connector 127.0.0.1:{connector.server_port}",
               flush=True)
-        signal.pause()
+        host_os.wait_for_stop()
 
 
 def profile_command(args, home):
@@ -775,10 +774,20 @@ def profile_command(args, home):
         raise SystemExit(str(exc)) from None
 
 
+def check_workspace_path(parser, path, home):
+    root = Path(path)
+    if not root.is_absolute() or not root.is_dir() or root.is_symlink():
+        parser.error("Choose an existing absolute project directory without a symlink.")
+    if not host_os.plain(root):
+        parser.error("Pass the resolved path without symlinked folders: " + os.path.realpath(root))
+    forbidden = (home.resolve(), Path(__file__).resolve().parent)
+    if any(root.resolve() == p or root.resolve() in p.parents or p in root.resolve().parents
+           for p in forbidden):
+        parser.error("Keep the project separate from the server source and its private storage.")
+
+
 def main():
     os.umask(0o077)
-    if os.name != "posix":
-        raise SystemExit("Requires macOS or Linux.")
     parser = argparse.ArgumentParser()
     cmds = parser.add_subparsers(dest="command", required=True)
     cmds.add_parser("init", help="Create two local keys and the job ledger once.")
@@ -803,8 +812,8 @@ def main():
     serve.add_argument("--cdp-port", type=int)
     serve.add_argument("--browser-url")
     serve.add_argument("--require-idle", action="store_true")
-    serve.add_argument("--port", type=int, default=int(os.getenv("KEYRIMATION_PORT", "8093")))
-    serve.add_argument("--worker-port", type=int, default=8094)
+    serve.add_argument("--port", type=int, default=os.getenv("KEYRIMATION_PORT"))
+    serve.add_argument("--worker-port", type=int, default=os.getenv("KEYRIMATION_WORKER_PORT"))
     serve.add_argument("--workspace")
     serve.add_argument("--allow-write", action="store_true")
     serve.add_argument("--allow-exec", action="store_true")
@@ -819,18 +828,17 @@ def main():
     serve.add_argument("--account-cap", type=int)
     serve.add_argument("--keyrimation-cap", type=int)
     args = parser.parse_args()
-    home = Path(os.getenv("KEYRIMATION_HOME") or DEFAULT_HOME).expanduser()
+    home = Path(os.getenv("KEYRIMATION_HOME") or DEFAULT_HOME).expanduser().absolute()
     if args.command == "serve":
+        targets.check_backend(args.device_transport)
         targets.check_worker_host(args.public_host, args.device_transport)
-    private(home)
+        if args.port is None or args.worker_port is None:
+            api_product.listener_ports(args, api_product.read_config(home))
     if args.command == "init":
-        with instance(home):
-            path = home / "jobs.sqlite3"
-            first = not path.exists() and not any(home.glob("*.key"))
-            Ledger(path, create=first)
-            keys(home, True)
+        api_product.initialize(home)
         print("Private keys and job ledger ready in", home)
         return
+    private(home)
     if args.command in ("allow-jelly", "revoke-jelly"):
         with instance(home):
             path = home / "jobs.sqlite3"
@@ -861,23 +869,14 @@ def main():
     if (args.exec_sockets or args.exec_network or args.exec_read or args.exec_deny) and not args.allow_exec:
         parser.error("--exec-sockets, --exec-network, --exec-read and --exec-deny require --allow-exec.")
     if args.workspace:
-        root = Path(args.workspace)
-        if not root.is_absolute() or not root.is_dir() or root.is_symlink():
-            parser.error("Choose an existing absolute project directory without a symlink.")
-        if os.path.realpath(root) != os.path.normpath(root):
-            parser.error("Pass the resolved path without symlinked folders: " + os.path.realpath(root))
-        forbidden = (home.resolve(), Path(__file__).resolve().parent)
-        if any(root.resolve() == p or root.resolve() in p.parents or p in root.resolve().parents
-               for p in forbidden):
-            parser.error("Keep the project separate from the server source and its private storage.")
+        check_workspace_path(parser, args.workspace, home)
     if args.public_host and not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]", args.public_host):
         parser.error("Pass the exact DNS name, without a scheme or port.")
 
     def stop(*_):
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGHUP, stop)
+    host_os.on_stop(stop)
     try:
         run(args, home)
     except KeyboardInterrupt:
@@ -885,4 +884,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    host_os.utf8_streams()
+    try:
+        main()
+    except (host_os.NotPrivate, RuntimeError, OSError) as exc:
+        raise SystemExit(str(exc)) from None

@@ -15,18 +15,16 @@ import os
 from pathlib import Path
 import re
 import secrets
-import select
-import shutil
 import socket
-import stat
 import struct
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.parse
 import uuid
 
+import host_os
+import private_state
 import native_input
 import web_turn
 from device_bridge import classify_texts
@@ -52,19 +50,14 @@ class BrowserError(Exception):
 
 
 def private_directory(path):
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_mode & 0o077 or path.resolve() != path):
-        raise BrowserError("browser_directory_refused")
+    try:
+        private_state.directory(path, create=True)
+    except (host_os.NotPrivate, OSError):
+        raise BrowserError("browser_directory_refused") from None
 
 
 def aside_command():
-    """Return the executable Aside CLI path (`aside` on PATH or ~/.local/bin/aside), or None."""
-    for candidate in (shutil.which("aside"), str(Path.home() / ".local" / "bin" / "aside")):
-        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return str(Path(candidate).absolute())
-    return None
+    return host_os.find_aside()
 
 
 def validate_cdp_port(port):
@@ -319,7 +312,7 @@ class _AsideSession:
                     stderr=subprocess.DEVNULL,
                     text=True,
                     encoding="utf-8",
-                    start_new_session=True,
+                    **host_os.OWN_SESSION,
                 )
             except OSError:
                 raise BrowserError("aside_unavailable") from None
@@ -370,7 +363,7 @@ class _AsideSession:
         while time.monotonic() < deadline:
             while b"\n" not in self._buffer:
                 left = deadline - time.monotonic()
-                if left <= 0 or not select.select([self._proc.stdout], [], [], left)[0]:
+                if left <= 0 or not host_os.readable(self._proc.stdout, left):
                     raise BrowserError("browser_timeout")
                 chunk = os.read(self._proc.stdout.fileno(), 65536)
                 if not chunk:
@@ -519,7 +512,7 @@ class BrowserBridge:
                 raise BrowserError("chrome_profile_refused")
             self._session = _CDPSession(self.target.cdp_port, self.url)
             self.attached = ("cdp", target.chrome_profile or f"port-{self.target.cdp_port}")
-        self.home = Path(home).resolve()
+        self.home = Path(home).absolute()
         self.profile_path = self.home / "browser" / target.account
         private_directory(self.home)
         private_directory(self.home / "browser")
@@ -542,29 +535,16 @@ class BrowserBridge:
         ).hexdigest()
 
     def _write_receipt(self, data: dict) -> None:
-        fd, name = tempfile.mkstemp(prefix=".receipt-", dir=self.profile_path)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fp:
-                json.dump(data, fp, ensure_ascii=False)
-                fp.flush()
-                os.fsync(fp.fileno())
-            os.chmod(name, 0o600)
-            os.replace(name, self.receipt_path)
-            directory = os.open(self.profile_path, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+        private_state.replace(self.receipt_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
     def _read_receipt(self) -> dict | None:
         try:
-            value = json.loads(self.receipt_path.read_text(encoding="utf-8"))
+            private_state.directory(self.profile_path)
+            raw, _ = host_os.read_private(self.receipt_path, MAX_WIRE)
+            value = json.loads(raw.decode("utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError, host_os.NotPrivate):
             raise BrowserError("browser_receipt_invalid") from None
         if not isinstance(value, dict) or not isinstance(value.get("job_id"), str):
             raise BrowserError("browser_receipt_invalid")
@@ -725,7 +705,7 @@ class BrowserBridge:
             identity = {"job_id": job_id, "fingerprint": fingerprint, "binding": self.binding_id()}
             claim = self.profile_path / (".sent-" + hashlib.sha256(job_id.encode()).hexdigest())
             try:
-                claim.touch(mode=0o600, exist_ok=False)
+                os.close(host_os.create_private(claim))
             except FileExistsError:
                 return "uncertain", None
             self._write_receipt({**identity, "state": "dispatched", "started_at": int(time.time())})
@@ -762,7 +742,7 @@ class BrowserBridge:
                                              "outcome": outcome, "output": output})
                     return result
             return "uncertain", None
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError, host_os.NotPrivate):
             return "uncertain", None
         finally:
             self._turn.release()

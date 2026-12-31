@@ -1,8 +1,10 @@
 """Resolve each account to one physical target before saving or serving."""
 from argparse import Namespace
 from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
+import host_os
 from browser_bridge import (ASIDE_PROFILE, CHROME_PROFILE, DEFAULT_CDP_PORT, BrowserError,
                             BrowserTarget, provider_url, validate_cdp_port)
 from device_bridge import (DEFAULT_MACOS_APP, DEVICE_SERIAL, MIRRORING_APP, DeviceTarget, validate_droidpod_url)
@@ -11,6 +13,11 @@ from ledger import DEFAULT_ACCOUNT
 
 BROWSERS = ("aside", "cdp")
 NATIVE_FIELDS = ("app_path", "adb_serial", "droidpod_url", "droidpod_key_file")
+
+
+def check_backend(kind: str | None) -> None:
+    if kind == "macos" and sys.platform != "darwin":
+        raise SystemExit("Keyring.app and iPhone Mirroring require macOS. Use Android, Aside, CDP or a connector.")
 
 
 def check_worker_host(host: str | None, backend: str | None) -> None:
@@ -100,11 +107,14 @@ def _identity(target: DeviceTarget | BrowserTarget) -> tuple:
 def resolve(config: dict) -> list[DeviceTarget | BrowserTarget]:
     """Account names cannot make a shared tab, port or device independent."""
     kind = config["backend"]
+    check_backend(kind)
     if kind == "connector":
         return []
     group = "browser_accounts" if kind in BROWSERS else "device_accounts"
     targets, owners = [], {}
     for name, entry in [(DEFAULT_ACCOUNT, config), *config.get(group, {}).items()]:
+        if not host_os.usable_name(name):
+            raise SystemExit(f"[{name}] 이 운영체제에서 폴더 이름으로 쓸 수 없는 계정입니다. 다른 이름을 지정하세요.")
         if isinstance(entry, str) and kind in BROWSERS:
             entry = {"url": entry}
         if not isinstance(entry, dict):

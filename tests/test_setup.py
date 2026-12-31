@@ -37,7 +37,7 @@ class SetupDiscoveryTests(FakeAsideMixin, unittest.TestCase):
     def run_cmd(self, *args):
         return subprocess.run(
             [sys.executable, "-B", str(ENTRY), *args],
-            cwd=ROOT, env=self.env, text=True, capture_output=True, timeout=10,
+            cwd=ROOT, env=self.env, encoding="utf-8", capture_output=True, timeout=10,
         )
 
     def test_setup_aside_cdp_jelly_and_account_pool(self):
